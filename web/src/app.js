@@ -151,15 +151,17 @@ const api = (p) => getJSON(`/api/v1/lightning${p}`);
 const TOWER_RE = /^(0[23][0-9a-f]{64})@([a-z2-7]{56}\.onion|[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?|\[[0-9a-f:.]{2,45}\]):([1-9][0-9]{0,4})$/;
 function towerList() {
   const out = []; const seen = new Set();
-  const add = (uri, operator, node) => {
+  const add = (uri, operator, node, impl) => {
     const u = typeof uri === 'string' ? uri.trim().toLowerCase() : '';
     const m = u.length <= 200 && TOWER_RE.exec(u);
     if (!m || Number(m[3]) > 65535 || seen.has(u)) return;
     seen.add(u);
-    out.push({ uri: u, pk: m[1], host: m[2], operator: typeof operator === 'string' ? operator.slice(0, 40) : '', node: /^0[23][0-9a-f]{64}$/.test(node || '') ? node : null });
+    // 'cln' (Core Lightning's The Eye of Satoshi, port 9814) or 'lnd': said in the list, or by the port.
+    const im = impl === 'cln' || impl === 'lnd' ? impl : (m[3] === '9814' ? 'cln' : 'lnd');
+    out.push({ uri: u, pk: m[1], host: m[2], operator: typeof operator === 'string' ? operator.slice(0, 40) : '', node: /^0[23][0-9a-f]{64}$/.test(node || '') ? node : null, impl: im });
   };
-  for (const w of dirTowers) if (w && typeof w === 'object') add(w.uri, w.operator, w.node);
-  for (const [pk, e] of Object.entries(dir || {})) if (e?.watchtower) add(e.watchtower, e.name || idx.node.get(pk)?.alias, pk);
+  for (const w of dirTowers) if (w && typeof w === 'object') add(w.uri, w.operator, w.node, w.impl);
+  for (const [pk, e] of Object.entries(dir || {})) if (e?.watchtower) add(e.watchtower, e.name || idx.node.get(pk)?.alias, pk, e.watchtower_impl);
   return out;
 }
 let towerSt = null;
@@ -170,8 +172,9 @@ async function loadTowerStatus() {
   return towerSt;
 }
 // [css class, label, title] for a tower's last probe.
-function towerState(x) {
+function towerState(x, impl) {
   if (!x || x.ok == null) return ['none', t('wt.st.none'), t('wt.st.none.t')];
+  if (x.ok && impl === 'cln') return ['ok', t('wt.st.hs'), t('wt.st.cln.t')];
   if (x.ok && x.hs) return ['ok', t('wt.st.hs'), t('wt.st.hs.t')];
   if (x.ok) return ['warn', t('wt.st.tcp'), t('wt.st.tcp.t')];
   return ['bad', t('wt.st.down'), reasonText(x.reason)];
@@ -747,14 +750,15 @@ async function pageTowers() {
   const st = await loadTowerStatus();
   const rank = { ok: 0, warn: 1, none: 2, bad: 3 };
   const list = towerList().map((w) => ({ ...w, st: st.towers?.[w.uri] }))
-    .sort((a, b) => rank[towerState(a.st)[0]] - rank[towerState(b.st)[0]] || a.operator.localeCompare(b.operator, loc(), { sensitivity: 'base' }));
+    .sort((a, b) => rank[towerState(a.st, a.impl)[0]] - rank[towerState(b.st, b.impl)[0]] || a.operator.localeCompare(b.operator, loc(), { sensitivity: 'base' }));
   const row = (w) => {
-    const [cls, label, title] = towerState(w.st);
+    const [cls, label, title] = towerState(w.st, w.impl);
     const r = w.st?.recent;
     const share = r ? [...r].filter((c) => c === '1').length / r.length : null;
     const when = w.st?.last_try ? ` · ${t('wt.checked', { ago: ago(w.st.last_try) })}` : '';
     return `<div class="card wt">
       <div class="wt-h"><span class="name">${esc(w.operator || alias(w.node || w.pk))}</span>
+        <span class="badge ${w.impl === 'cln' ? 'cln' : 'lnd'}" title="${esc(t(w.impl === 'cln' ? 'wt.impl.cln' : 'wt.impl.lnd'))}">${w.impl === 'cln' ? 'CLN' : 'LND'}</span>
         <span class="wt-st ${cls}" title="${esc(title)}"><span class="wdot"></span>${esc(label)}</span></div>
       <div class="small"><span class="dim">${t('wt.node')}:</span> ${w.node ? `<span class="peer"><span class="dot" style="background:${color(w.node)}"></span>${nodeLink(w.node)}</span>` : `<span class="dim">${t('wt.nonode')}</span>`}</div>
       <div class="addr"><span class="badge ${w.host.endsWith('.onion') ? 'tor' : 'net'}">${w.host.endsWith('.onion') ? 'Tor' : w.host.startsWith('[') ? 'IPv6' : /^[0-9.]+$/.test(w.host) ? 'IPv4' : 'DNS'}</span><code class="wturi">${esc(w.uri)}</code>${copyBtn(w.uri, t('wt.copy'))}</div>
@@ -765,6 +769,7 @@ async function pageTowers() {
     ${list.length ? `<div class="grid cols2">${list.map(row).join('')}</div>` : `<p class="mute">${t('wt.none')}</p>`}
     <section class="section card wt-how">
       <p>${t('wt.howto', { cmd: `<code>lncli wtclient add &lt;${esc(t('wt.uri'))}&gt;</code>`, conf: '<code>wtclient.active=true</code>' })}</p>
+      <p>${t('wt.howto.cln', { cmd: `<code>lightning-cli registertower &lt;${esc(t('wt.uri'))}&gt;</code>` })}</p>
       <p class="small dim">${t('wt.note')}</p>
       <p class="small">${t('wt.add')} <a href="/card" data-link>${t('wt.add.go')}</a></p>
     </section>`;

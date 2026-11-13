@@ -24,19 +24,26 @@ export function parseTowerUri(uri) {
   return { pk, sock };
 }
 
+// Which software runs the tower: 'lnd' (LND's watchtower, BOLT 8 on 9911) or 'cln' (Core Lightning's
+// The Eye of Satoshi, its own API on 9814, no BOLT 8). Said in the list (`impl`) or, if not, by the port.
+export function towerImpl(impl, sock) {
+  if (impl === 'cln' || impl === 'lnd') return impl;
+  return /:9814$/.test(String(sock)) ? 'cln' : 'lnd';
+}
+
 // The towers to list / probe, deduplicated by URI: hand-kept ones first, then from the cards.
 export function towersFromDirectory(d) {
   const out = []; const seen = new Set();
-  const add = (uri, operator, node) => {
+  const add = (uri, operator, node, impl) => {
     const p = parseTowerUri(typeof uri === 'string' ? uri.trim() : uri);
     if (!p) return;
     const key = `${p.pk}@${p.sock.toLowerCase()}`;
     if (seen.has(key) || out.length >= MAX_TOWERS) return;
     seen.add(key);
-    out.push({ uri: key, pk: p.pk, sock: p.sock, operator: typeof operator === 'string' ? operator.slice(0, 40) : '', node: node && PK_RE.test(node) ? node : null });
+    out.push({ uri: key, pk: p.pk, sock: p.sock, operator: typeof operator === 'string' ? operator.slice(0, 40) : '', node: node && PK_RE.test(node) ? node : null, impl: towerImpl(impl, p.sock) });
   };
-  for (const w of Array.isArray(d?.watchtowers) ? d.watchtowers : []) if (w && typeof w === 'object') add(w.uri, w.operator, w.node);
-  for (const [pk, e] of Object.entries(d?.nodes || {})) if (e?.watchtower) add(e.watchtower, e.name, pk);
+  for (const w of Array.isArray(d?.watchtowers) ? d.watchtowers : []) if (w && typeof w === 'object') add(w.uri, w.operator, w.node, w.impl);
+  for (const [pk, e] of Object.entries(d?.nodes || {})) if (e?.watchtower) add(e.watchtower, e.name, pk, e.watchtower_impl);
   return out;
 }
 
@@ -49,9 +56,10 @@ export async function probeTowers(towers, prev = {}, opts = {}, probe = probeAdd
   await Promise.all(Array.from({ length: opts.concurrency || 4 }, async () => {
     while (i < towers.length) {
       const tw = towers[i++];
-      const r = await probe(tw.sock, tw.pk, opts);
+      // A CLN (TEOS) tower does not speak BOLT 8: an open port is all that can be checked.
+      const r = await probe(tw.sock, tw.pk, tw.impl === 'cln' ? { ...opts, handshake: false } : opts);
       const o = prev[tw.uri] || {};
-      const x = { ok: r.ok, hs: r.handshake, reason: r.reason || undefined, via: r.via, last_try: o.last_try, last_ok: o.last_ok, last_hs: o.last_hs, recent: o.recent || '' };
+      const x = { impl: tw.impl, ok: r.ok, hs: r.handshake, reason: r.reason || undefined, via: r.via, last_try: o.last_try, last_ok: o.last_ok, last_hs: o.last_hs, recent: o.recent || '' };
       if (r.ok !== null) { x.last_try = now; x.recent = (x.recent + (r.ok ? '1' : '0')).slice(-144); }
       if (r.ok) x.last_ok = now;
       if (r.handshake) x.last_hs = now;

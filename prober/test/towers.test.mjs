@@ -25,7 +25,7 @@ test('towersFromDirectory: hand-kept list and cards, checked and deduplicated', 
   };
   const t = towersFromDirectory(d);
   assert.equal(t.length, 2);
-  assert.deepEqual(t[0], { uri: `${PK}@${ONION}:9911`, pk: PK, sock: `${ONION}:9911`, operator: 'someone', node: null });
+  assert.deepEqual(t[0], { uri: `${PK}@${ONION}:9911`, pk: PK, sock: `${ONION}:9911`, operator: 'someone', node: null, impl: 'lnd' });
   assert.equal(t[1].node, '02' + 'ef'.repeat(32));
   assert.deepEqual(towersFromDirectory({}), []);
 });
@@ -44,4 +44,22 @@ test('probeTowers folds results; untestable rounds leave no tick', async () => {
   assert.equal(r2[towers[0].uri].recent, '10');
   assert.equal(r2[towers[0].uri].ok, false);
   assert.equal(r2[towers[0].uri].last_ok, r1[towers[0].uri].last_ok);
+});
+
+test('towerImpl: said in the list, else CLN on 9814 and LND elsewhere; CLN probed without BOLT 8', async () => {
+  const { towerImpl, towersFromDirectory, probeTowers } = await import('../towers.mjs');
+  const pk = '03' + 'ab'.repeat(32);
+  assert.equal(towerImpl(undefined, 'x.onion:9814'), 'cln');
+  assert.equal(towerImpl(undefined, '1.2.3.4:9911'), 'lnd');
+  assert.equal(towerImpl('lnd', '1.2.3.4:9814'), 'lnd');
+  const towers = towersFromDirectory({ watchtowers: [
+    { uri: `${pk}@[2604:a880:2:d1:0:1:d185:5001]:9814`, impl: 'cln' },
+    { uri: `${pk}@1.2.3.4:9911` },
+  ] });
+  assert.deepEqual(towers.map((t) => t.impl), ['cln', 'lnd']);
+  const seen = [];
+  const probe = async (sock, key, opts) => { seen.push(opts.handshake !== false); return { ok: true, handshake: opts.handshake !== false, via: 'test' }; };
+  const out = await probeTowers(towers, {}, { concurrency: 1 }, probe);
+  assert.deepEqual(seen, [false, true]);
+  assert.equal(out[towers[0].uri].impl, 'cln');
 });
