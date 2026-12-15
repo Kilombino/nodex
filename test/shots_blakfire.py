@@ -1,0 +1,171 @@
+# Playwright checks + screenshots of the Blakfire tab, against a STAGING site whose ln-directory runs
+# Blakfire on the fake Lightning node (BLAKFIRE_LND=fake) with its simulation listener.
+# Usage: shots_blakfire.py <base> <out_dir> [sim_url]   (sim_url default http://127.0.0.1:3224)
+# It seeds simulated sellers and ads (fake node keys, "sim-…" aliases), logs the browser in as a
+# simulated buyer (session cookie from the simulation listener), buys a channel through the page,
+# lets the simulation pay and open it, and looks at every step. Never touches a real node.
+import json, sys, urllib.request
+from playwright.sync_api import sync_playwright
+
+BASE = sys.argv[1].rstrip('/')
+OUT = sys.argv[2]
+SIM = (sys.argv[3] if len(sys.argv) > 3 else 'http://127.0.0.1:3224').rstrip('/')
+HOST = BASE.split('://')[1].split(':')[0]
+errors, fails = [], []
+
+
+def check(cond, msg):
+    print(('OK   ' if cond else 'FAIL ') + msg)
+    if not cond:
+        fails.append(msg)
+
+
+def sim(path, body=None):
+    r = urllib.request.urlopen(urllib.request.Request(f'{SIM}/sim/{path}', data=json.dumps(body or {}).encode(), headers={'Content-Type': 'application/json'}, method='POST'))
+    return json.load(r)
+
+
+def api(method, path, body=None, token=None):
+    h = {'Content-Type': 'application/json'}
+    if token:
+        h['Authorization'] = 'Bearer ' + token
+    req = urllib.request.Request(f'{BASE}/api/blakfire/v1{path}', data=json.dumps(body).encode() if body is not None else None, headers=h, method=method)
+    try:
+        return json.load(urllib.request.urlopen(req))
+    except urllib.error.HTTPError as e:
+        return json.load(e)
+
+
+sim('clock', {'offset_ms': 0})
+SELLERS = [('02' + '5e' * 32, 'sim-Ember', {'min_size': 500_000, 'max_size': 10_000_000, 'price_ppm': 1800, 'deadline_hours': 6, 'commit_days': 60, 'payout_address': 'ember@sim.invalid', 'note': 'Clearnet + Tor. Opens within the hour.'}),
+           ('03' + '6f' * 32, 'sim-Magma', {'min_size': 1_000_000, 'max_size': 50_000_000, 'price_ppm': 2500, 'deadline_hours': 12, 'commit_days': 90}),
+           ('02' + '7a' * 32, 'sim-Cinder', {'min_size': 100_000, 'max_size': 2_000_000, 'price_ppm': 900, 'deadline_hours': 20, 'commit_days': 30, 'payout_address': 'cinder@sim.invalid'})]
+tokens = {}
+for pk, alias, ad in SELLERS:
+    tokens[pk] = sim('login', {'pubkey': pk, 'alias': alias})['token']
+    mine = api('GET', '/me/ads', token=tokens[pk])['ads']
+    if not mine:
+        r = api('POST', '/ads', {'ad': ad}, tokens[pk])
+        check(r.get('ok'), f'seed ad {alias}: {r.get("message", "")}')
+    elif mine[0]['state'] != 'active':
+        api('POST', f'/ads/{mine[0]["id"]}/resume', {}, tokens[pk])
+EMBER = SELLERS[0][0]
+BUYER = '03' + 'b7' * 32
+buyer = sim('login', {'pubkey': BUYER, 'alias': 'sim-Buyer'})
+
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    for mode, vp in [('desktop', {'width': 1366, 'height': 900}), ('mobile', {'width': 390, 'height': 844})]:
+        ctx = b.new_context(viewport=vp, device_scale_factor=1, is_mobile=(mode == 'mobile'))
+        ctx.add_init_script("if (!localStorage.getItem('nodex.lang')) localStorage.setItem('nodex.lang', 'es')")
+        pg = ctx.new_page()
+        pg.on('console', lambda m: m.type == 'error' and 'status of 4' not in m.text and errors.append(m.text))
+        pg.on('pageerror', lambda e: errors.append(str(e)))
+        pg.on('request', lambda r: (not r.url.startswith(BASE)) and errors.append('EXTERNAL REQUEST ' + r.url))
+        pg.on('dialog', lambda d: d.accept())
+        noscroll = lambda name: check(pg.evaluate('document.documentElement.scrollWidth') <= vp['width'] + 1, f'{mode} {name}: no horizontal scroll')
+
+        # --- market, logged out (ES) ---
+        pg.goto(BASE + '/blakfire'); pg.wait_for_selector('#bf-table table'); pg.wait_for_timeout(800)
+        txt = pg.inner_text('main')
+        check(pg.locator('nav a.on[data-nav=blakfire]').count() == 1, f'{mode} nav item on')
+        img = pg.locator('img.bf-banner')
+        check(img.get_attribute('alt') == 'Blakfire' and pg.evaluate("document.querySelector('img.bf-banner').naturalWidth") > 0, f'{mode} banner loaded with alt text')
+        check(pg.evaluate("document.querySelector('img.bf-banner').getBoundingClientRect().width") <= vp['width'], f'{mode} banner fits the width')
+        check('cómo funciona' in txt.lower() and 'factura retenida' in txt and 'Sin comisión' in txt, f'{mode} explanation (ES)')
+        check('XBT' not in txt and 'BTCB2' not in txt and 'fork' not in txt.lower(), f'{mode} wording: BTC, no XBT')
+        rows = pg.locator('#bf-table tbody tr').count()
+        check(rows >= 3, f'{mode} ads table rows={rows}')
+        check(all(a in txt for a in ('sim-Ember', 'sim-Magma', 'sim-Cinder')), f'{mode} seeded sellers listed')
+        noscroll('/blakfire'); pg.screenshot(path=f'{OUT}/{mode}-blakfire-es.png', full_page=True)
+        # Cost for the typed size: 1,000,000 sats at 1,800 sats/M = 1,800 sats.
+        pg.fill('#bf-filters [name=size]', '1000000'); pg.wait_for_timeout(300)
+        row = pg.locator('#bf-table tbody tr', has_text='sim-Ember').first.inner_text()
+        check('1800 sats' in row, f'{mode} cost computed for the size ({row.split(chr(10))[-2:]})')
+        pg.fill('#bf-filters [name=size]', '20000000'); pg.wait_for_timeout(300)
+        t2 = pg.inner_text('#bf-table')
+        check('sim-Magma' in t2 and 'sim-Cinder' not in t2, f'{mode} size filter keeps only ads selling that size')
+        pg.fill('#bf-filters [name=size]', '1000000'); pg.wait_for_timeout(300)
+        if mode == 'desktop':
+            pg.click('#bf-table th[data-k=ppm]'); pg.wait_for_timeout(200)
+            first = pg.locator('#bf-table tbody tr').first.inner_text()
+            check('sim-Cinder' in first, f'{mode} sort by price: cheapest first')
+        pg.locator('#bf-table [data-buy]').first.click(); pg.wait_for_timeout(400)
+        check('Entra con tu nodo para comprar' in pg.inner_text('#bf-msg'), f'{mode} buying needs a login')
+
+        # --- log in as the simulated buyer ---
+        ctx.add_cookies([{'name': 'lndir_session', 'value': buyer['token'], 'domain': HOST, 'path': '/api/ln-directory', 'httpOnly': True, 'sameSite': 'Strict'}])
+        pg.goto(BASE + '/blakfire'); pg.wait_for_selector('#l2l-logout'); pg.wait_for_selector('#bf-table table'); pg.wait_for_timeout(500)
+        check(BUYER[:20] in pg.inner_text('#l2l-me'), f'{mode} logged in as the simulated buyer')
+        check(pg.locator('a.tab[href="/blakfire/mine"]').count() == 1, f'{mode} "your ads and orders" tab')
+        pg.locator('#bf-table tbody tr', has_text='sim-Ember').locator('[data-buy]').click()
+        pg.wait_for_url('**/blakfire/order/*'); pg.wait_for_selector('#bf-box'); pg.wait_for_timeout(500)
+        oid = pg.url.rstrip('/').split('/')[-1]
+        txt = pg.inner_text('main')
+        check('esperando pago' in txt.lower() and 'Paga esta factura de 1800 sats' in txt, f'{mode} order page: invoice to pay')
+        check(pg.locator('#bf-box .l2l-code code').inner_text().startswith('lnfake1'), f'{mode} hold invoice shown (fake node)')
+        noscroll('order'); pg.screenshot(path=f'{OUT}/{mode}-blakfire-order-pay-es.png', full_page=True)
+
+        # --- the simulation pays; the seller opens an unannounced channel and gives the outpoint ---
+        sim('pay', {'order': oid})
+        pg.goto(BASE + f'/blakfire/order/{oid}'); pg.wait_for_selector('#bf-box'); pg.wait_for_timeout(500)
+        check('esperando canal' in pg.inner_text('main').lower() and 'Pago retenido' in pg.inner_text('#bf-box'), f'{mode} paid: waiting for the channel')
+        ch = sim('channel', {'order': oid, 'announce': False})
+        api('POST', f'/orders/{oid}/funding', {'outpoint': ch['outpoint']}, tokens[EMBER])
+        pg.goto(BASE + f'/blakfire/order/{oid}'); pg.wait_for_selector('[data-do=confirm]'); pg.wait_for_timeout(300)
+        check('comprobada' in pg.inner_text('#bf-box').lower(), f'{mode} funding output checked')
+        pg.screenshot(path=f'{OUT}/{mode}-blakfire-order-confirm-es.png', full_page=True)
+        pg.click('[data-do=confirm]'); pg.wait_for_timeout(1500)
+        sim('verify')
+        pg.goto(BASE + f'/blakfire/order/{oid}'); pg.wait_for_selector('#bf-box'); pg.wait_for_timeout(500)
+        txt = pg.inner_text('main')
+        check('completado' in txt.lower() and 'Pagado al vendedor' in txt and 'confirmado por el comprador' in txt, f'{mode} order complete, seller paid')
+        noscroll('order done'); pg.screenshot(path=f'{OUT}/{mode}-blakfire-order-done-es.png', full_page=True)
+
+        # --- EN, and the seller's side ---
+        pg.click('#lang'); pg.wait_for_timeout(800)
+        check('Order fulfilled' in pg.inner_text('main') or 'complete' in pg.inner_text('main'), f'{mode} order page EN')
+        o2 = api('POST', '/orders', {'ad': api('GET', '/me/ads', token=tokens[EMBER])['ads'][0]['id'], 'size': 600_000}, buyer['token'])['order']['id']
+        sim('pay', {'order': o2})
+        sctx = b.new_context(viewport=vp, is_mobile=(mode == 'mobile'))
+        sctx.add_init_script("localStorage.setItem('nodex.lang', 'en')")
+        sctx.add_cookies([{'name': 'lndir_session', 'value': sim('login', {'pubkey': EMBER})['token'], 'domain': HOST, 'path': '/api/ln-directory', 'httpOnly': True, 'sameSite': 'Strict'}])
+        sp = sctx.new_page()
+        sp.on('pageerror', lambda e: errors.append(str(e)))
+        sp.goto(BASE + f'/blakfire/order/{o2}'); sp.wait_for_selector('#bf-box .l2l-turn'); sp.wait_for_timeout(400)
+        stxt = sp.inner_text('#bf-box')
+        check('Your turn: open a' in stxt and f'lncli openchannel --node_key {BUYER} --local_amt 600000' in stxt, f'{mode} seller: open command')
+        check(sp.locator('[data-do=decline]').count() == 1 and 'no penalty until' in stxt, f'{mode} seller: decline without penalty, for now')
+        sp.screenshot(path=f'{OUT}/{mode}-blakfire-seller-turn-en.png', full_page=True)
+        sp.goto(BASE + '/blakfire/mine'); sp.wait_for_selector('#bf-adform'); sp.wait_for_timeout(400)
+        mtxt = sp.inner_text('main')
+        check('your ads' in mtxt.lower() and 'ember@sim.invalid' in mtxt and 'waiting for a channel' in mtxt, f'{mode} seller: your ads')
+        check(sp.evaluate('document.documentElement.scrollWidth') <= vp['width'] + 1, f'{mode} /blakfire/mine: no horizontal scroll')
+        sp.screenshot(path=f'{OUT}/{mode}-blakfire-mine-en.png', full_page=True)
+        # Ad form: a bad deadline is refused next to its field.
+        sp.fill('#bf-adform [name=deadline_hours]', '30')
+        sp.evaluate("document.querySelector('#bf-adform [name=deadline_hours]').removeAttribute('max')")
+        sp.fill('#bf-adform [name=min_size]', '100000'); sp.fill('#bf-adform [name=max_size]', '200000'); sp.fill('#bf-adform [name=price_ppm]', '1000')
+        sp.click('#bf-adform button[type=submit]'); sp.wait_for_timeout(600)
+        check(sp.locator('#bf-adform [data-field=deadline_hours].bad').count() == 1, f'{mode} ad form: bad field marked')
+        api('POST', f'/orders/{o2}/decline', {}, tokens[EMBER])
+        sctx.close()
+
+        # --- reputation card on the node page lists the order ---
+        # (the simulated sellers are not in the mempool backend, so their node page has no data; ask the API)
+        rep = pg.evaluate(f"fetch('/api/ln-directory/l2l/nodes/{EMBER}').then(r => r.json())")
+        check(any(r.get('kind') == 'blakfire' and r['id'] == oid for r in rep['rings']) and rep['counts']['opened'] >= 1, f'{mode} reputation: Blakfire order in the seller history')
+
+        # --- EN market ---
+        pg.goto(BASE + '/blakfire'); pg.wait_for_selector('#bf-table table'); pg.wait_for_timeout(500)
+        txt = pg.inner_text('main')
+        check('how it works' in txt.lower() and 'hold invoice' in txt and 'XBT' not in txt, f'{mode} market EN')
+        noscroll('/blakfire EN'); pg.screenshot(path=f'{OUT}/{mode}-blakfire-en.png', full_page=True)
+        ctx.close()
+    b.close()
+
+d = api('GET', '/')
+check(d.get('api_version') == '1' and d.get('commission') == 0, 'public API description')
+print('console/page errors:', json.dumps(errors[:20], indent=1))
+print('FAILS:', fails)
+sys.exit(1 if fails or errors else 0)

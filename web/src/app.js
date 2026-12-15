@@ -1,5 +1,6 @@
 import { DICT } from './i18n.js';
 import { initL2L } from './l2l.js';
+import { initBlakfire } from './blakfire.js';
 
 const MEMPOOL = 'https://mempool.kilombino.com';
 const $app = document.getElementById('app');
@@ -848,6 +849,9 @@ function attachSuggest(form) {
 // ---------- Lightning2Lightning ----------
 const L2 = initL2L({ t, esc, nf, cap, dateStr, ago, nodeLink, copyBtn, setNav, setTitle, loadGraph, go, resetDir, loadDir, opCardBody, dirEntry: (pk) => dir?.[pk], app: $app, lang: () => lang });
 
+// ---------- Blakfire ----------
+const BF = initBlakfire({ t, esc, nf, cap, dateStr, ago, nodeLink, copyBtn, setNav, setTitle, loadGraph, go, app: $app, sortable, L2, lang: () => lang });
+
 // ---------- router ----------
 function bindSearch(form) {
   attachSuggest(form);
@@ -873,6 +877,9 @@ async function route() {
     else if ((m = p.match(/^\/l2l(?:\/(active|done|mine))?$/))) await L2.pageL2L(m[1]);
     else if ((m = p.match(/^\/l2l\/ring\/([0-9a-f]{10})$/))) await L2.pageRing(m[1]);
     else if (p === '/card') await L2.pageCard();
+    else if (p === '/blakfire') await BF.pageMarket();
+    else if (p === '/blakfire/mine') await BF.pageMine();
+    else if ((m = p.match(/^\/blakfire\/order\/([0-9a-f]{12})$/))) await BF.pageOrder(m[1]);
     else if (p === '/watchtowers') await pageTowers();
     else if (p === '/search') await pageSearch(qs.get('q'));
     else { $app.innerHTML = '<h1>404</h1>'; }

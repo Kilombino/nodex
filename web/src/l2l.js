@@ -51,7 +51,7 @@ export function initL2L(h) {
   }
 
   // ---------- login box / my profile ----------
-  async function renderMe(el) {
+  async function renderMe(el, back = '/l2l') {
     await Promise.all([loadMe(), loadCfg()]);
     if (!me.logged_in) {
       const peer = (cfg.handoff_from || []).find((o) => o === MEMPOOL_ORIGIN) || (cfg.handoff_from || [])[0];
@@ -62,7 +62,7 @@ export function initL2L(h) {
       el.querySelector('#l2l-login-start').addEventListener('click', () => loginSteps(el));
       el.querySelector('#l2l-handoff')?.addEventListener('click', async (e) => {
         try {
-          const r = await req('POST', '/handoff/begin', { from: e.currentTarget.dataset.from, back: '/l2l' }, 'login');
+          const r = await req('POST', '/handoff/begin', { from: e.currentTarget.dataset.from, back }, 'login');
           location.href = r.url;
         } catch (err) { say('l2l-login-msg', errText(err)); }
       });
@@ -84,10 +84,10 @@ export function initL2L(h) {
       <button class="btn ghost sm" type="button" id="l2l-logout">${t('l2l.logout')}</button></div>${msgBox('l2l-me-msg')}`;
     el.querySelector('#l2l-logout').addEventListener('click', async () => {
       try { await act('POST', '/logout'); } catch { /* gone anyway */ }
-      me = null; renderMe(el); route();
+      me = null; renderMe(el, back); route();
     });
     el.querySelector('#l2l-tg-off')?.addEventListener('click', async () => {
-      try { await act('DELETE', '/l2l/telegram'); await loadMe(true); renderMe(el); } catch (e) { say('l2l-me-msg', errText(e)); }
+      try { await act('DELETE', '/l2l/telegram'); await loadMe(true); renderMe(el, back); } catch (e) { say('l2l-me-msg', errText(e)); }
     });
     el.querySelector('#l2l-tg-link')?.addEventListener('click', async () => {
       try {
@@ -99,7 +99,7 @@ export function initL2L(h) {
         const poll = setInterval(async () => {
           if (!document.body.contains(box) || Date.now() > until) { clearInterval(poll); return; }
           await loadMe(true);
-          if (me.telegram?.linked) { clearInterval(poll); renderMe(el); }
+          if (me.telegram?.linked) { clearInterval(poll); renderMe(el, back); }
         }, 3000);
       } catch (e) { say('l2l-me-msg', errText(e)); }
     });
@@ -358,7 +358,9 @@ export function initL2L(h) {
       const label = p.k === 'uptime' ? t('l2l.p.uptime', { v: `${nf(p.v * 100, 1)} %` }) : t(`l2l.p.${p.k}`, { n: p.n });
       return `<li><span>${esc(label)}</span><span class="val num ${p.pts > 0 && p.k !== 'base' ? 'l2l-pos' : p.pts < 0 ? 'l2l-neg' : ''}">${p.k === 'base' ? '' : p.pts > 0 ? '+' : ''}${nf(p.pts)}</span></li>`;
     };
-    const ringLine = (x) => `<li><span><a class="mono" href="/l2l/ring/${esc(x.id)}" data-link>${esc(x.id)}</a> ${stateBadge(x.state)} <span class="small">${cap(x.capacity)}</span></span>
+    // Blakfire orders count like 2-node rings; they link to the order.
+    const ringHref = (x) => (x.kind === 'blakfire' ? `/blakfire/order/${esc(x.id)}` : `/l2l/ring/${esc(x.id)}`);
+    const ringLine = (x) => `<li><span>${x.kind === 'blakfire' ? '<span class="ktag k-bf">Blakfire</span> ' : ''}<a class="mono" href="${ringHref(x)}" data-link>${esc(x.id)}</a> ${stateBadge(x.state)} <span class="small">${cap(x.capacity)}</span></span>
       <span class="small">${x.to ? `→ ${nodeLink(x.to, r.nodes[x.to]?.alias || undefined)}: ${esc(t(`l2l.as.${x.status}`))}${x.channel?.short_id ? ` <span class="mono">${esc(x.channel.short_id)}</span>` : ''}${x.channel?.closed_at ? ` <span class="ktag k-chg">${esc(t(x.channel.early ? 'l2l.closed.early' : 'l2l.closed'))}</span>` : ''}${x.channel?.penalty ? ` <span class="ktag ${x.channel.penalty === 'confirmed' ? 'k-off' : 'k-down'}">${esc(t(`l2l.pen.${x.channel.penalty}`))}</span>` : ''}` : `<span class="dim">${t('l2l.waiting')}</span>`}</span></li>`;
     el.innerHTML = `<h2>${t('l2l.rep')} <a href="/l2l" data-link>Lightning2Lightning →</a></h2>
       <div class="grid cols3">
@@ -383,7 +385,7 @@ export function initL2L(h) {
 
   let route = () => {};
   return {
-    pageL2L, pageRing, pageCard, nodeCardShell, fillNodeCard, fillOwnerLinks,
+    pageL2L, pageRing, pageCard, nodeCardShell, fillNodeCard, fillOwnerLinks, renderMe, loadMe,
     setRoute(fn) { route = fn; },
     resetSession() { me = null; },
   };
