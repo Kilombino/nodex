@@ -471,3 +471,11 @@ body:has(.act4) .wrap { max-width: 1720px; }
   .bf-filters label.bf-check { grid-column: 1 / -1; }
   .bf-hero p { font-size: .92rem; }
 }
+
+.bf-toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); z-index: 100; max-width: calc(100vw - 32px);
+  background: linear-gradient(90deg, var(--hot), var(--acc2)); color: #1a0d00; font: 700 .95rem var(--head); letter-spacing: .04em;
+  padding: 10px 18px; border-radius: 2px; box-shadow: 0 0 22px rgba(255, 122, 26, .45); opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s; }
+.bf-toast.on { opacity: 1; transform: translate(-50%, 0); }
+.bf-flash, tr.bf-flash td { animation: bf-flash 1.2s ease-in-out 3; }
+@keyframes bf-flash { 50% { background: rgba(255, 180, 58, .18); box-shadow: inset 3px 0 0 var(--acc2); } }
+.btn:disabled { opacity: .55; cursor: progress; }

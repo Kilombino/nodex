@@ -37,6 +37,21 @@ export function initBlakfire(h) {
   const banner = () => `<section class="bf-hero"><img class="bf-banner" src="/img/blakfire-1280.webp" srcset="/img/blakfire-720.webp 720w, /img/blakfire-1280.webp 1280w" sizes="(max-width: 860px) 100vw, 820px" width="1280" height="471" alt="Blakfire"><p>${t('bf.sub')}</p></section>`;
   const tabs = (on) => `<div class="tabs section">${[['market', '/blakfire'], ['mine', '/blakfire/mine']].filter(([k]) => k === 'market' || me?.logged_in).map(([k, href]) => `<a class="tab ${k === on ? 'on' : ''}" href="${href}" data-link>${t(`bf.tab.${k}`)}</a>`).join('')}</div>`;
   function stopRefresh() { if (refresh) { clearInterval(refresh); refresh = null; } }
+  // Feedback after an ad change: a toast, and the ad highlighted where it is shown next.
+  let notice = null; // {kind: created|updated|paused|resumed|deleted, ad}
+  function toast(text) {
+    let el = document.getElementById('bf-toast');
+    if (!el) { el = document.createElement('div'); el.id = 'bf-toast'; el.className = 'bf-toast'; el.setAttribute('role', 'status'); el.setAttribute('aria-live', 'polite'); document.body.appendChild(el); }
+    el.textContent = text; el.classList.add('on');
+    clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('on'), 5000);
+  }
+  function flash(el) {
+    if (!el) return;
+    el.classList.add('bf-flash');
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => el.classList.remove('bf-flash'), 4000);
+  }
+  const payoutText = (v) => (v.startsWith('lno1') ? `BOLT12 ${v.slice(0, 12)}…${v.slice(-6)}` : v);
 
   // ---------- market ----------
   const SIZE_KEY = 'nodex.bf.size';
@@ -49,7 +64,8 @@ export function initBlakfire(h) {
     await Promise.all([loadGraph(), loadMe(true), loadCfg()]);
     const ho = new URLSearchParams(location.search).get('handoff');
     if (ho) history.replaceState(null, '', location.pathname);
-    const size0 = Number(storeGet(SIZE_KEY)) || 1_000_000;
+    const focusAd = new URLSearchParams(location.search).get('ad');
+    let size0 = Number(storeGet(SIZE_KEY)) || 1_000_000;
     app.innerHTML = `${banner()}
       ${ho ? `<p class="l2l-msg ${ho === 'ok' ? 'ok' : 'err'}">${esc(t(`l2l.handoff.${ho === 'ok' ? 'ok' : ho === 'none' ? 'none' : 'failed'}`))}</p>` : ''}
       <div class="grid cols2">
@@ -70,12 +86,14 @@ export function initBlakfire(h) {
     L2.renderMe(document.getElementById('l2l-me'), '/blakfire');
     let ads = [];
     try { ads = (await req('GET', '/ads')).ads; } catch (e) { document.getElementById('bf-table').textContent = errText(e); return; }
+    const fa = focusAd && ads.find((a) => a.id === focusAd);
+    if (fa && !(size0 >= fa.min_size && size0 <= fa.max_size)) { size0 = fa.min_size; document.querySelector('#bf-filters [name=size]').value = String(size0); }
     const el = document.getElementById('bf-table'); el.className = '';
     const form = document.getElementById('bf-filters');
     const size = () => Math.max(0, Number(form.size.value) || 0);
     const fits = (a) => size() >= a.min_size && size() <= a.max_size;
     const cols = [
-      { k: 'node', label: t('col.node'), v: (a) => a.node.alias || a.seller, asc: true, h: (a) => `<span class="peer">${dot(a.node.online)}${nodeLink(a.seller, a.node.alias || undefined)}</span>${a.note ? `<div class="small dim bf-note">${esc(a.note)}</div>` : ''}` },
+      { k: 'node', label: t('col.node'), v: (a) => a.node.alias || a.seller, asc: true, h: (a) => `<span class="peer" data-adrow="${esc(a.id)}">${dot(a.node.online)}${nodeLink(a.seller, a.node.alias || undefined)}</span>${a.note ? `<div class="small dim bf-note">${esc(a.note)}</div>` : ''}` },
       { k: 'cap', label: t('col.capacity'), v: (a) => a.node.capacity, r: true, cls: 'hide-m', h: (a) => `<span class="num">${cap(a.node.capacity)}</span>` },
       { k: 'ch', label: t('col.channels'), v: (a) => a.node.channels, r: true, cls: 'hide-m', h: (a) => `<span class="num">${nf(a.node.channels)}</span>` },
       { k: 'up', label: t('bf.col.uptime'), v: (a) => a.node.uptime30, r: true, cls: 'hide-m', h: (a) => `<span class="num">${upText(a.node.uptime30)}</span>` },
@@ -96,6 +114,7 @@ export function initBlakfire(h) {
     const tbl = sortable(el, cols, filtered(), { key: 'cost', asc: true });
     if (!ads.length) el.insertAdjacentHTML('beforeend', `<p class="mute small">${t('bf.none')}</p>`);
     form.addEventListener('input', () => { storeSet(SIZE_KEY, String(size())); tbl.set(filtered()); });
+    if (fa) { history.replaceState(null, '', '/blakfire'); flash(el.querySelector(`[data-adrow="${CSS.escape(fa.id)}"]`)?.closest('tr')); }
     form.addEventListener('submit', (e) => e.preventDefault());
     el.addEventListener('click', async (e) => {
       const b = e.target.closest('[data-buy]');
@@ -120,7 +139,7 @@ export function initBlakfire(h) {
       ${field('price_ppm', `<input type="number" name="price_ppm" min="0" max="${L.maxPricePpm || 500000}" step="1" required value="${v('price_ppm')}" placeholder="2500">`)}
       ${field('deadline_hours', `<input type="number" name="deadline_hours" min="${L.minDeadlineHours || 1}" max="${L.maxDeadlineHours || 20}" step="1" required value="${v('deadline_hours', D.deadline_hours || 12)}">`)}
       ${field('commit_days', `<input type="number" name="commit_days" min="${L.minCommitDays || 7}" max="${L.maxCommitDays || 365}" step="1" required value="${v('commit_days', D.commit_days || 30)}">`)}
-      ${field('payout_address', `<input type="text" name="payout_address" maxlength="200" spellcheck="false" autocapitalize="off" value="${v('payout_address')}" placeholder="name@domain">`)}
+      ${field('payout_address', `<input type="text" name="payout_address" maxlength="2000" spellcheck="false" autocapitalize="off" value="${v('payout_address')}" placeholder="name@domain / lno1…">`, true)}
       ${field('note', `<textarea name="note" rows="2" maxlength="${L.note || 280}">${v('note')}</textarea>`, true)}
       <div class="wide l2l-row"><button class="btn" type="submit">${t(a ? 'bf.ad.save' : 'bf.ad.create')}</button>${a ? `<a class="small" href="/blakfire/mine" data-link>${t('bf.ad.cancel')}</a>` : ''}</div>
     </form>${msgBox('bf-admsg')}`;
@@ -142,26 +161,35 @@ export function initBlakfire(h) {
     const editing = edit ? ads.ads.find((a) => a.id === edit) : null;
     app.innerHTML = `${banner()}${tabs('mine')}
       <section class="section card"><h2>${t('bf.myads')}</h2>
-        ${ads.ads.length ? `<ul class="feed">${ads.ads.map((a) => `<li class="bf-ad"><span>${a.state === 'active' ? stateBadge('active') : `<span class="badge off" title="${esc(t(`bf.paused.${a.paused_by}`))}">${esc(t(`bf.paused.${a.paused_by}`))}</span>`}
+        ${ads.ads.length ? `<ul class="feed">${ads.ads.map((a) => `<li class="bf-ad" data-adid="${esc(a.id)}"><span>${a.state === 'active' ? stateBadge('active') : `<span class="badge off" title="${esc(t(`bf.paused.${a.paused_by}`))}">${esc(t(`bf.paused.${a.paused_by}`))}</span>`}
           <b class="num">${cap(a.min_size)} – ${cap(a.max_size)}</b> · ${nf(a.price_ppm)} <span class="small dim">sats/M</span> · ${nf(a.deadline_hours)} h · ${esc(t('l2l.commit.short', { n: a.commit_days }))}
-          ${a.payout_address ? `<span class="small dim">· ${esc(a.payout_address)}</span>` : `<span class="small err">· ${t('bf.nopayout')}</span>`}
+          ${a.payout_address ? `<span class="small dim bf-outpoint" title="${esc(a.payout_address)}">· ${esc(payoutText(a.payout_address))}</span>` : `<span class="small err">· ${t('bf.nopayout')}</span>`}
           <span class="small dim">· ${t('bf.stats', { c: a.stats.completed, w: a.stats.waiting_channel, f: a.stats.failed })}</span></span>
           <span class="l2l-row">${a.state === 'active' ? `<button class="btn ghost sm" type="button" data-ad="${esc(a.id)}" data-do="pause">${t('bf.pause')}</button>` : `<button class="btn ghost sm" type="button" data-ad="${esc(a.id)}" data-do="resume">${t('bf.resume')}</button>`}
           <a class="btn ghost sm" href="/blakfire/mine?edit=${esc(a.id)}" data-link>${t('bf.edit')}</a>
           <button class="btn ghost sm" type="button" data-ad="${esc(a.id)}" data-do="delete">${t('bf.delete')}</button></span></li>`).join('')}</ul>` : `<p class="mute small">${t('bf.myads.none')}</p>`}
+        ${notice && notice.kind !== 'deleted' && notice.kind !== 'paused' ? `<p class="l2l-msg ok" id="bf-done">${esc(t(`bf.done.${notice.kind}`))} · <a href="/blakfire?ad=${esc(notice.ad)}" data-link>${t('bf.done.see')}</a></p>` : notice ? `<p class="l2l-msg ok" id="bf-done">${esc(t(`bf.done.${notice.kind}`))}</p>` : ''}
         ${msgBox('bf-adsmsg')}</section>
       <section class="section card"><h2>${t(editing ? 'bf.ad.edit' : 'bf.ad.new')}</h2><p class="small mute">${t('bf.ad.s')}</p>${adForm(editing)}</section>
       <section class="section card"><h2>${t('bf.myorders')}</h2>${orderRows(orders.orders)}</section>`;
+    if (notice) {
+      const n = notice; notice = null;
+      toast(t(`bf.done.${n.kind}`));
+      flash(app.querySelector(`[data-adid="${CSS.escape(n.ad)}"]`) || document.getElementById('bf-done'));
+    }
     app.querySelector('.feed')?.addEventListener('click', async (e) => {
       const b = e.target.closest('[data-do]');
       if (!b) return;
       if (b.dataset.do === 'delete' && !confirm(t('bf.delete.q'))) return;
-      b.disabled = true;
+      const row = b.closest('li');
+      row.querySelectorAll('button').forEach((x) => { x.disabled = true; });
+      const label = b.textContent; b.textContent = '…';
       try {
         if (b.dataset.do === 'delete') await req('DELETE', `/ads/${b.dataset.ad}`);
         else await req('POST', `/ads/${b.dataset.ad}/${b.dataset.do}`, {});
+        notice = { kind: { delete: 'deleted', pause: 'paused', resume: 'resumed' }[b.dataset.do], ad: b.dataset.ad };
         pageMine();
-      } catch (err) { b.disabled = false; say('bf-adsmsg', errText(err)); }
+      } catch (err) { row.querySelectorAll('button').forEach((x) => { x.disabled = false; }); b.textContent = label; say('bf-adsmsg', errText(err)); }
     });
     const form = document.getElementById('bf-adform');
     form.addEventListener('submit', async (e) => {
@@ -169,10 +197,15 @@ export function initBlakfire(h) {
       form.querySelectorAll('.bad').forEach((x) => x.classList.remove('bad'));
       const f = new FormData(form); const ad = {};
       for (const [k, v] of f.entries()) { const s = String(v).trim(); if (s === '') continue; ad[k] = ['note', 'payout_address'].includes(k) ? s : Number(s); }
+      const sb = form.querySelector('button[type=submit]');
+      const label = sb.textContent;
+      sb.disabled = true; sb.textContent = t(form.dataset.id ? 'bf.ad.saving' : 'bf.ad.publishing');
       try {
-        if (form.dataset.id) await req('PUT', `/ads/${form.dataset.id}`, { ad }); else await req('POST', '/ads', { ad });
-        go('/blakfire/mine', true);
+        const r = form.dataset.id ? await req('PUT', `/ads/${form.dataset.id}`, { ad }) : await req('POST', '/ads', { ad });
+        notice = { kind: form.dataset.id ? 'updated' : 'created', ad: r.ad.id };
+        if (location.search) go('/blakfire/mine', true); else pageMine();
       } catch (err) {
+        sb.disabled = false; sb.textContent = label;
         const lab = err.data?.field && form.querySelector(`[data-field="${CSS.escape(err.data.field)}"]`);
         if (lab) { lab.classList.add('bad'); lab.querySelector('input,textarea')?.focus(); }
         say('bf-admsg', errText(err));

@@ -132,6 +132,7 @@ with sync_playwright() as p:
         sctx.add_cookies([{'name': 'lndir_session', 'value': sim('login', {'pubkey': EMBER})['token'], 'domain': HOST, 'path': '/api/ln-directory', 'httpOnly': True, 'sameSite': 'Strict'}])
         sp = sctx.new_page()
         sp.on('pageerror', lambda e: errors.append(str(e)))
+        sp.on('dialog', lambda d: d.accept())
         sp.goto(BASE + f'/blakfire/order/{o2}'); sp.wait_for_selector('#bf-box .l2l-turn'); sp.wait_for_timeout(400)
         stxt = sp.inner_text('#bf-box')
         check('Your turn: open a' in stxt and f'lncli openchannel --node_key {BUYER} --local_amt 600000' in stxt, f'{mode} seller: open command')
@@ -150,6 +151,46 @@ with sync_playwright() as p:
         sp.click('#bf-adform button[type=submit]'); sp.wait_for_timeout(600)
         check(sp.locator('#bf-adform [data-field=deadline_hours].bad').count() == 1, f'{mode} ad form: bad field marked')
         api('POST', f'/orders/{o2}/decline', {}, tokens[EMBER])
+
+        # --- ad form feedback: publish, see it in the market, pause/resume, edit with a BOLT12 offer, delete ---
+        FORGE = '03' + '4f' * 32
+        ftok = sim('login', {'pubkey': FORGE, 'alias': 'sim-Forge'})['token']
+        for ad in api('GET', '/me/ads', token=ftok)['ads']:
+            api('DELETE', f'/ads/{ad["id"]}', token=ftok)
+        sctx.add_cookies([{'name': 'lndir_session', 'value': ftok, 'domain': HOST, 'path': '/api/ln-directory', 'httpOnly': True, 'sameSite': 'Strict'}])
+        sp.goto(BASE + '/blakfire/mine'); sp.wait_for_selector('#bf-adform'); sp.wait_for_timeout(300)
+        sp.fill('#bf-adform [name=min_size]', '300000'); sp.fill('#bf-adform [name=max_size]', '3000000'); sp.fill('#bf-adform [name=price_ppm]', '1500')
+        sp.fill('#bf-adform [name=deadline_hours]', '8'); sp.fill('#bf-adform [name=payout_address]', 'forge@sim.invalid')
+        # Slow the request down a little to see the button while it is busy.
+        sp.evaluate("(() => { const f = window.fetch; window.fetch = (u, o) => (o && o.method === 'POST' && String(u).endsWith('/ads') ? new Promise((r) => setTimeout(r, 1200)).then(() => f(u, o)) : f(u, o)); })()")
+        sp.click('#bf-adform button[type=submit]'); sp.wait_for_timeout(300)
+        check(sp.locator('#bf-adform button[type=submit]').is_disabled() and 'publishing' in sp.inner_text('#bf-adform button[type=submit]').lower(), f'{mode} ad form: button disabled while publishing')
+        def toast_is(word):  # (no wait_for_function: the page's CSP forbids eval)
+            for _ in range(100):
+                if sp.evaluate("(() => { const e = document.querySelector('#bf-toast.on'); return e ? e.textContent : ''; })()") == word:
+                    return
+                sp.wait_for_timeout(100)
+        toast_is('Ad published'); sp.wait_for_timeout(300)
+        check(sp.inner_text('#bf-toast') == 'Ad published', f'{mode} ad form: "Ad published" toast')
+        check(sp.locator('li.bf-ad.bf-flash').count() == 1 and 'Ad published' in sp.inner_text('#bf-done'), f'{mode} ad form: new ad highlighted in your ads')
+        sp.screenshot(path=f'{OUT}/{mode}-blakfire-published-en.png', full_page=False)
+        sp.click('#bf-done a'); sp.wait_for_selector('#bf-table tr.bf-flash'); sp.wait_for_timeout(300)
+        check('sim-Forge' in sp.inner_text('#bf-table tr.bf-flash'), f'{mode} market: the new ad highlighted')
+        sp.screenshot(path=f'{OUT}/{mode}-blakfire-market-flash-en.png', full_page=False)
+        sp.goto(BASE + '/blakfire/mine'); sp.wait_for_selector('#bf-adform')
+        for act, word in (('pause', 'Ad paused'), ('resume', 'Ad resumed')):
+            sp.click(f'li.bf-ad [data-do={act}]'); toast_is(word)
+            check(sp.inner_text('#bf-toast') == word, f'{mode} {act}: "{word}"')
+        offer = sim('offer', {'pubkey': FORGE})['offer']
+        sp.click('li.bf-ad a[href*="edit="]'); sp.wait_for_selector('#bf-adform[data-id]:not([data-id=""])'); sp.wait_for_timeout(200)
+        check('Lightning Address (name@domain) or a BOLT12 offer (lno1…). Leave it empty to paste an invoice for each order' in sp.inner_text('#bf-adform'), f'{mode} payout field help (EN)')
+        sp.fill('#bf-adform [name=payout_address]', sim('offer', {'pubkey': FORGE, 'chain': 'other'})['offer']); sp.click('#bf-adform button[type=submit]'); sp.wait_for_timeout(800)
+        check(sp.locator('#bf-adform [data-field=payout_address].bad').count() == 1 and 'another network' in sp.inner_text('#bf-admsg'), f'{mode} offer for another network refused')
+        sp.fill('#bf-adform [name=payout_address]', offer); sp.click('#bf-adform button[type=submit]'); toast_is('Ad saved'); sp.wait_for_timeout(300)
+        check(sp.inner_text('#bf-toast') == 'Ad saved' and 'BOLT12 lno1' in sp.inner_text('li.bf-ad'), f'{mode} edit: BOLT12 offer saved')
+        sp.screenshot(path=f'{OUT}/{mode}-blakfire-bolt12-en.png', full_page=True)
+        sp.click('li.bf-ad [data-do=delete]'); toast_is('Ad deleted'); sp.wait_for_timeout(300)
+        check(sp.inner_text('#bf-toast') == 'Ad deleted' and sp.locator('li.bf-ad').count() == 0, f'{mode} delete: "Ad deleted"')
         sctx.close()
 
         # --- late channel: the order expired, the channel came afterwards: no payout, -25 forgiven ---
