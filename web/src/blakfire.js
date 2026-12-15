@@ -130,6 +130,8 @@ export function initBlakfire(h) {
 
   // ---------- your ads and orders ----------
   function adForm(a) {
+    // The escrow node selling its own channels is paid by the settlement itself: no payout field.
+    const internal = !!cfg.escrow_node && me?.pubkey === cfg.escrow_node;
     const L = cfg.limits || {}; const D = cfg.defaults || {};
     const v = (k, d = '') => esc(a?.[k] ?? d);
     const field = (key, control, wide = false) => `<label class="${wide ? 'wide' : ''}" data-field="${key}"><span>${t(`bf.f.${key}`)}</span>${control}<small class="l2l-hint">${t(`bf.f.${key}.h`)}</small></label>`;
@@ -139,7 +141,7 @@ export function initBlakfire(h) {
       ${field('price_ppm', `<input type="number" name="price_ppm" min="0" max="${L.maxPricePpm || 500000}" step="1" required value="${v('price_ppm')}" placeholder="2500">`)}
       ${field('deadline_hours', `<input type="number" name="deadline_hours" min="${L.minDeadlineHours || 1}" max="${L.maxDeadlineHours || 20}" step="1" required value="${v('deadline_hours', D.deadline_hours || 12)}">`)}
       ${field('commit_days', `<input type="number" name="commit_days" min="${L.minCommitDays || 7}" max="${L.maxCommitDays || 365}" step="1" required value="${v('commit_days', D.commit_days || 30)}">`)}
-      ${field('payout_address', `<input type="text" name="payout_address" maxlength="2000" spellcheck="false" autocapitalize="off" value="${v('payout_address')}" placeholder="name@domain / lno1…">`, true)}
+      ${internal ? `<p class="wide small ok bf-internal">${t('bf.internal')}</p>` : field('payout_address', `<input type="text" name="payout_address" maxlength="2000" spellcheck="false" autocapitalize="off" value="${v('payout_address')}" placeholder="name@domain / lno1…">`, true)}
       ${field('note', `<textarea name="note" rows="2" maxlength="${L.note || 280}">${v('note')}</textarea>`, true)}
       <div class="wide l2l-row"><button class="btn" type="submit">${t(a ? 'bf.ad.save' : 'bf.ad.create')}</button>${a ? `<a class="small" href="/blakfire/mine" data-link>${t('bf.ad.cancel')}</a>` : ''}</div>
     </form>${msgBox('bf-admsg')}`;
@@ -163,7 +165,7 @@ export function initBlakfire(h) {
       <section class="section card"><h2>${t('bf.myads')}</h2>
         ${ads.ads.length ? `<ul class="feed">${ads.ads.map((a) => `<li class="bf-ad" data-adid="${esc(a.id)}"><span>${a.state === 'active' ? stateBadge('active') : `<span class="badge off" title="${esc(t(`bf.paused.${a.paused_by}`))}">${esc(t(`bf.paused.${a.paused_by}`))}</span>`}
           <b class="num">${cap(a.min_size)} – ${cap(a.max_size)}</b> · ${nf(a.price_ppm)} <span class="small dim">sats/M</span> · ${nf(a.deadline_hours)} h · ${esc(t('l2l.commit.short', { n: a.commit_days }))}
-          ${a.payout_address ? `<span class="small dim bf-outpoint" title="${esc(a.payout_address)}">· ${esc(payoutText(a.payout_address))}</span>` : `<span class="small err">· ${t('bf.nopayout')}</span>`}
+          ${a.payout_internal ? `<span class="small ok">· ${t('bf.internal.short')}</span>` : a.payout_address ? `<span class="small dim bf-outpoint" title="${esc(a.payout_address)}">· ${esc(payoutText(a.payout_address))}</span>` : `<span class="small err">· ${t('bf.nopayout')}</span>`}
           <span class="small dim">· ${t('bf.stats', { c: a.stats.completed, w: a.stats.waiting_channel, f: a.stats.failed })}</span></span>
           <span class="l2l-row">${a.state === 'active' ? `<button class="btn ghost sm" type="button" data-ad="${esc(a.id)}" data-do="pause">${t('bf.pause')}</button>` : `<button class="btn ghost sm" type="button" data-ad="${esc(a.id)}" data-do="resume">${t('bf.resume')}</button>`}
           <a class="btn ghost sm" href="/blakfire/mine?edit=${esc(a.id)}" data-link>${t('bf.edit')}</a>
@@ -239,7 +241,7 @@ export function initBlakfire(h) {
           ${c.closed_at ? ` <span class="ktag ${c.penalty ? 'k-off' : 'k-chg'}">${esc(t(c.early ? 'l2l.closed.early' : 'l2l.closed'))}${c.close_type === 'force' ? ` · ${esc(t('l2l.closed.force'))}` : c.close_type === 'mutual' ? ` · ${esc(t('l2l.closed.coop'))}` : ''}</span>` : ''}
           ${c.penalty ? ` <span class="ktag ${c.penalty === 'confirmed' ? 'k-off' : 'k-down'}">${esc(t(`l2l.pen.${c.penalty}`))}</span>` : ''}</p>` : `<p class="mute small">${t(o.channel_status === 'missed' ? 'bf.ch.missed' : 'bf.ch.none')}</p>`}
           ${o.channel_status === 'late' ? `<p class="small">${t('bf.ch.late')}</p>` : ''}
-          ${o.payout ? `<p class="small">${t('bf.paidout', { a: sats(o.payout.amount), f: sats(o.payout.fee) })}${o.payout.unused ? ` <span class="dim">${t('bf.unused', { v: sats(o.payout.unused) })}</span>` : ''}</p>` : ''}
+          ${o.payout?.internal ? `<p class="small">${t('bf.paid.internal', { a: sats(o.payout.amount) })}</p>` : o.payout ? `<p class="small">${t('bf.paidout', { a: sats(o.payout.amount), f: sats(o.payout.fee) })}${o.payout.unused ? ` <span class="dim">${t('bf.unused', { v: sats(o.payout.unused) })}</span>` : ''}</p>` : ''}
           ${o.refunded ? `<p class="small ok">${t('bf.refunded')}</p>` : ''}
           <p class="small dim">${t('bf.ch.rules')}</p></div>
       </div>

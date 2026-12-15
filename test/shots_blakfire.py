@@ -193,6 +193,16 @@ with sync_playwright() as p:
         check(sp.inner_text('#bf-toast') == 'Ad deleted' and sp.locator('li.bf-ad').count() == 0, f'{mode} delete: "Ad deleted"')
         sctx.close()
 
+        # --- the escrow node itself as seller: no payout field ---
+        ectx = b.new_context(viewport=vp, is_mobile=(mode == 'mobile'))
+        ectx.add_init_script("localStorage.setItem('nodex.lang', 'en')")
+        ectx.add_cookies([{'name': 'lndir_session', 'value': sim('login', {'pubkey': '03' + 'fa' * 32, 'alias': 'sim-escrow'})['token'], 'domain': HOST, 'path': '/api/ln-directory', 'httpOnly': True, 'sameSite': 'Strict'}])
+        ep = ectx.new_page(); ep.on('pageerror', lambda e: errors.append(str(e)))
+        ep.goto(BASE + '/blakfire/mine'); ep.wait_for_selector('#bf-adform'); ep.wait_for_timeout(300)
+        check(ep.locator('#bf-adform [name=payout_address]').count() == 0 and 'You get paid directly on this node' in ep.inner_text('#bf-adform'), f'{mode} escrow node: no payout field, plain note')
+        ep.screenshot(path=f'{OUT}/{mode}-blakfire-escrow-form-en.png', full_page=False)
+        ectx.close()
+
         # --- late channel: the order expired, the channel came afterwards: no payout, -25 forgiven ---
         o3 = api('POST', '/orders', {'ad': api('GET', '/me/ads', token=tokens[EMBER])['ads'][0]['id'], 'size': 800_000}, buyer['token'])['order']['id']
         sim('pay', {'order': o3}); sim('clock', {'offset_ms': (6 + 2) * 3600_000 + 60_000}); sim('verify')
