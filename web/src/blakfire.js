@@ -205,6 +205,7 @@ export function initBlakfire(h) {
         <div class="card"><h2>${t('bf.channel')}</h2>${c ? `<p>${c.id ? `<a class="mono" href="/channel/${esc(c.id)}" data-link>${esc(c.short_id || c.id)}</a>` : `<span class="mono small bf-outpoint">${esc(c.outpoint || '')}</span>`} · ${cap(c.capacity)} <span class="small dim">· ${esc(t(`bf.proof.${c.proof}`))}</span>
           ${c.closed_at ? ` <span class="ktag ${c.penalty ? 'k-off' : 'k-chg'}">${esc(t(c.early ? 'l2l.closed.early' : 'l2l.closed'))}${c.close_type === 'force' ? ` · ${esc(t('l2l.closed.force'))}` : c.close_type === 'mutual' ? ` · ${esc(t('l2l.closed.coop'))}` : ''}</span>` : ''}
           ${c.penalty ? ` <span class="ktag ${c.penalty === 'confirmed' ? 'k-off' : 'k-down'}">${esc(t(`l2l.pen.${c.penalty}`))}</span>` : ''}</p>` : `<p class="mute small">${t(o.channel_status === 'missed' ? 'bf.ch.missed' : 'bf.ch.none')}</p>`}
+          ${o.channel_status === 'late' ? `<p class="small">${t('bf.ch.late')}</p>` : ''}
           ${o.payout ? `<p class="small">${t('bf.paidout', { a: sats(o.payout.amount), f: sats(o.payout.fee) })}${o.payout.unused ? ` <span class="dim">${t('bf.unused', { v: sats(o.payout.unused) })}</span>` : ''}</p>` : ''}
           ${o.refunded ? `<p class="small ok">${t('bf.refunded')}</p>` : ''}
           <p class="small dim">${t('bf.ch.rules')}</p></div>
@@ -258,7 +259,6 @@ export function initBlakfire(h) {
     if (o.state === 'paid') {
       const c1 = `lncli connect ${o.open_to}`;
       const c2 = `lncli openchannel --node_key ${o.buyer} --local_amt ${o.size}`;
-      const free = o.can_decline_free_until && Date.now() < o.can_decline_free_until;
       return `<div class="l2l-turn"><p><b>${t('bf.turn', { size: esc(cap(o.size)), a: nodeLink(o.buyer, o.nodes[o.buyer]?.alias || undefined) })}</b></p>
         <div class="l2l-code"><code>${esc(o.open_to)}</code>${copyBtn(o.open_to, t('node.copyuri'))}</div>
         <div class="l2l-code"><code>${esc(c1)}</code>${copyBtn(c1)}</div><div class="l2l-code"><code>${esc(c2)}</code>${copyBtn(c2)}</div>
@@ -266,7 +266,8 @@ export function initBlakfire(h) {
         ${fundingInfo(o.funding)}
         <label class="bf-inline"><span class="small">${t('bf.funding')}</span><input type="text" name="outpoint" class="mono" maxlength="75" spellcheck="false" placeholder="txid:0"></label>${btn('funding', t('bf.funding.go'), 'btn ghost sm')}
         <p class="small mute">${t('bf.funding.s')}</p>
-        <p class="small">${btn('decline', t('bf.decline'), 'btn ghost sm')} <span class="dim">${esc(free ? t('bf.decline.free', { when: msDate(o.can_decline_free_until) }) : t('bf.decline.late'))}</span></p>`;
+        <p class="small">${btn('decline', t('bf.decline'), 'btn ghost sm')}</p>
+        <p class="small mute">${t('bf.decline.rule')}</p>`;
     }
     if (['awaiting_invoice', 'payout_failed'].includes(o.state) || (o.state === 'paying' && o.payout_attempts?.some((a) => a.status === 'failed'))) {
       const rg = o.payout_invoice_range;

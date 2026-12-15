@@ -135,10 +135,11 @@ with sync_playwright() as p:
         sp.goto(BASE + f'/blakfire/order/{o2}'); sp.wait_for_selector('#bf-box .l2l-turn'); sp.wait_for_timeout(400)
         stxt = sp.inner_text('#bf-box')
         check('Your turn: open a' in stxt and f'lncli openchannel --node_key {BUYER} --local_amt 600000' in stxt, f'{mode} seller: open command')
-        check(sp.locator('[data-do=decline]').count() == 1 and 'no penalty until' in stxt, f'{mode} seller: decline without penalty, for now')
+        check(sp.locator('[data-do=decline]').count() == 1 and 'decline it: the buyer gets the payment back at once and you lose 5 points; letting it expire costs 25' in stxt, f'{mode} seller: decline button and the rule in one sentence')
         sp.screenshot(path=f'{OUT}/{mode}-blakfire-seller-turn-en.png', full_page=True)
         sp.goto(BASE + '/blakfire/mine'); sp.wait_for_selector('#bf-adform'); sp.wait_for_timeout(400)
         mtxt = sp.inner_text('main')
+        check('covers the hours you are away or asleep' in mtxt and 'decline it (−5) rather than letting it expire (−25)' in mtxt, f'{mode} seller: deadline and decline advice')
         check('your ads' in mtxt.lower() and 'ember@sim.invalid' in mtxt and 'waiting for a channel' in mtxt, f'{mode} seller: your ads')
         check(sp.evaluate('document.documentElement.scrollWidth') <= vp['width'] + 1, f'{mode} /blakfire/mine: no horizontal scroll')
         sp.screenshot(path=f'{OUT}/{mode}-blakfire-mine-en.png', full_page=True)
@@ -150,6 +151,14 @@ with sync_playwright() as p:
         check(sp.locator('#bf-adform [data-field=deadline_hours].bad').count() == 1, f'{mode} ad form: bad field marked')
         api('POST', f'/orders/{o2}/decline', {}, tokens[EMBER])
         sctx.close()
+
+        # --- late channel: the order expired, the channel came afterwards: no payout, -25 forgiven ---
+        o3 = api('POST', '/orders', {'ad': api('GET', '/me/ads', token=tokens[EMBER])['ads'][0]['id'], 'size': 800_000}, buyer['token'])['order']['id']
+        sim('pay', {'order': o3}); sim('clock', {'offset_ms': (6 + 2) * 3600_000 + 60_000}); sim('verify')
+        sim('channel', {'order': o3}); sim('clock', {'offset_ms': 0})
+        pg.goto(BASE + f'/blakfire/order/{o3}'); pg.wait_for_selector('#bf-box'); pg.wait_for_timeout(400)
+        check('the −25 is forgiven' in pg.inner_text('main') and 'expired' in pg.inner_text('main').lower(), f'{mode} late channel: expired, no payout, penalty forgiven')
+        pg.screenshot(path=f'{OUT}/{mode}-blakfire-order-late-en.png', full_page=True)
 
         # --- reputation card on the node page lists the order ---
         # (the simulated sellers are not in the mempool backend, so their node page has no data; ask the API)
