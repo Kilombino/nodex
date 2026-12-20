@@ -479,3 +479,13 @@ body:has(.act4) .wrap { max-width: 1720px; }
 .bf-flash, tr.bf-flash td { animation: bf-flash 1.2s ease-in-out 3; }
 @keyframes bf-flash { 50% { background: rgba(255, 180, 58, .18); box-shadow: inset 3px 0 0 var(--acc2); } }
 .btn:disabled { opacity: .55; cursor: progress; }
+
+/* Nodex score */
+.mv { font: 700 .72rem var(--head); margin-left: 4px; white-space: nowrap; }
+.mv-up { color: var(--acc); }
+.mv-down { color: var(--bad); }
+.mv-new { color: var(--acc2); text-transform: uppercase; letter-spacing: .08em; }
+.scrow { display: grid; grid-template-columns: minmax(160px, auto) 1fr auto; gap: 18px; align-items: center; }
+.scbig b { font-size: 2.2rem; }
+.sctrail { color: var(--acc); text-align: right; }
+@media (max-width: 700px) { .scrow { grid-template-columns: 1fr; } .sctrail { text-align: left; } }

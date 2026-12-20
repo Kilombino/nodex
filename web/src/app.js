@@ -508,6 +508,7 @@ async function pageHome() {
     <div class="stat"><div class="k">${t('st.clear')}</div><div class="v">${nf(N.clearnet_only + N.hybrid)}</div><div class="s">${t('st.clear.s', { c: N.clearnet_only, h: N.hybrid })}</div></div>
   </div>
   <div class="grid cols2">
+    <div class="card"><h2>${t('rk.score')} <a href="/rankings/score" data-link>${t('top.all')} →</a></h2>${topList(nodes.filter((n) => n.ranked).sort((a, b) => a.rank_score - b.rank_score).slice(0, 8), (n) => `${moveTag(n)} <b>${nf(n.score, 1)}</b>`)}</div>
     <div class="card"><h2>${t('top.capacity')} <a href="/rankings/capacity" data-link>${t('top.all')} →</a></h2>${topList(top('capacity'), (n) => `<span ${capTitle(n.capacity)}>${cap(n.capacity)}</span>`)}</div>
     <div class="card"><h2>${t('top.channels')} <a href="/rankings/channels" data-link>${t('top.all')} →</a></h2>${topList(top('channels'), (n) => `${nf(n.channels)} ${t('u.ch')} · ${nf(n.peers)} ${t('col.peers').toLowerCase()}`)}</div>
     <div class="card"><h2><span title="${esc(t('top.central.help'))}">${t('top.central')} <span class="help">?</span></span> <a href="/rankings/central" data-link>${t('top.all')} →</a></h2>${topList(top('betweenness'), (n) => pct(n.betweenness))}</div>
@@ -613,6 +614,7 @@ async function pageNode(pk) {
     <div class="stat"><div class="k" title="${esc(t('top.central.help'))}">${t('node.central')} <span class="help">?</span></div><div class="v">${pct(n.betweenness)}</div><div class="s">${n.rank_betweenness ? `#${n.rank_betweenness} / ${g.network.nodes}` : ''}</div></div>
   </div>
   <section class="section card"><h2>${t('up.title')}</h2><div id="nodeup" class="loading">${t('loading')}</div></section>
+  ${scoreCard(n)}
   <div class="grid cols2">
     <div class="card">
       <dl class="kv">
@@ -647,6 +649,7 @@ async function pageNode(pk) {
 
   L2.fillNodeCard(pk);
   L2.fillOwnerLinks();
+  L2.loadMe().then((me) => { const el = document.getElementById('suggest'); if (el && me?.logged_in && me.pubkey === pk) el.innerHTML = suggestions(pk, g); });
 
   loadUptime().then((u) => {
     const el = document.getElementById('nodeup');
@@ -720,19 +723,104 @@ async function pageChannel(id) {
   if (el) el.innerHTML = feedList(h.changes.filter((x) => ids.has(String(x.ch))));
 }
 
+// ---------- Nodex score (indexer/score.mjs) ----------
+function moveTag(n) {
+  const m = n.score_move;
+  if (m === 'new') return `<span class="mv mv-new" title="${esc(t('sc.move.title'))}">${t('sc.new')}</span>`;
+  if (typeof m !== 'number') return '';
+  if (!m) return `<span class="mv dim" title="${esc(t('sc.move.title'))}">=</span>`;
+  return `<span class="mv ${m > 0 ? 'mv-up' : 'mv-down'}" title="${esc(t('sc.move.title'))}">${m > 0 ? '▲' : '▼'}${Math.abs(m)}</span>`;
+}
+const upPct = (v) => (v == null ? '–' : `${nf(v * 100, v === 1 ? 0 : 1)} %`);
+function spark(tr) {
+  if (!tr || tr.length < 2) return '';
+  const w = 160; const h = 34; const ys = tr.map((x) => x[1]);
+  const mn = Math.min(...ys); const mx = Math.max(...ys);
+  const y = (v) => (mx === mn ? h / 2 : h - 3 - ((v - mn) / (mx - mn)) * (h - 6));
+  const pts = tr.map((x, i) => `${((i / (tr.length - 1)) * w).toFixed(1)},${y(x[1]).toFixed(1)}`).join(' ');
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${esc(t('sc.trail'))}"><title>${esc(tr.map((x) => `${x[0]}: ${x[1]}`).join('\n'))}</title><polyline fill="none" stroke="currentColor" stroke-width="1.6" points="${pts}"/></svg>`;
+}
+const rkTabs = (on) => ['score', ...Object.keys(METRICS)].map((m) => `<a class="tab ${m === on ? 'on' : ''}" href="/rankings/${m}" data-link>${t(`rk.${m}`)}</a>`).join('');
+const whyText = (n) => (n.unranked_why === 'peers' ? t('sc.why.peers', { n: n.score_need }) : n.unranked_why ? t(`sc.why.${n.unranked_why}`) : '');
+
+async function pageScore() {
+  setNav('rankings'); setTitle(t('rk.score'));
+  const g = await loadGraph(); await loadDir();
+  const ranked = g.nodes.filter((n) => n.ranked).sort((a, b) => a.rank_score - b.rank_score);
+  const close = g.nodes.filter((n) => n.unranked_why === 'peers' && n.score_need <= 2).sort((a, b) => a.score_need - b.score_need || b.score - a.score);
+  const lowUp = g.nodes.filter((n) => n.unranked_why === 'uptime' && n.channels > 0).sort((a, b) => (b.uptime30 || 0) - (a.uptime30 || 0));
+  $app.innerHTML = `<h1>${t('rk.title')}</h1><p class="mute">${t('sc.sub')}</p>
+    <div class="tabs">${rkTabs('score')}</div>
+    <p class="note">${t('sc.how')}</p>
+    <div id="sctable"></div>
+    <div class="grid cols2 section">
+      <div class="card"><h2>${t('sc.close')}</h2><p class="small mute">${t('sc.close.s')}</p>${close.length ? topList(close, (n) => esc(t('sc.need', { n: n.score_need }))) : '<p class="mute">–</p>'}</div>
+      <div class="card"><h2>${t('sc.lowup')}</h2><p class="small mute">${t('sc.lowup.s')}</p>${lowUp.length ? topList(lowUp, (n) => upPct(n.uptime30)) : '<p class="mute">–</p>'}</div>
+    </div>
+    <p class="small mute section">${t('sc.login')}</p>`;
+  const cols = [
+    { k: 'pos', label: '#', v: (r) => r.rank_score, h: (r) => `<span class="dim num">${r.rank_score}</span> ${moveTag(r)}`, asc: true },
+    { k: 'name', label: t('col.node'), v: (r) => r.alias, h: (r) => `<span class="peer"><span class="dot" style="background:${hexColor(r.color)}"></span>${nodeLink(r.pk)}</span>`, asc: true },
+    { k: 'score', label: t('sc.col.score'), v: (r) => r.score, h: (r) => `<b class="num">${nf(r.score, 1)}</b>`, r: true },
+    { k: 'good', label: t('sc.col.good'), v: (r) => r.score_parts.good, h: (r) => `<span class="num" title="${esc(t('sc.goodpeers', { n: r.score_parts.good_peers }))}">${nf(r.score_parts.good, 1)} <span class="dim small">/ 60</span></span>`, r: true, cls: 'hide-m' },
+    { k: 'posn', label: t('sc.col.pos'), v: (r) => r.score_parts.position, h: (r) => `<span class="num">${nf(r.score_parts.position, 1)} <span class="dim small">/ 40</span></span>`, r: true, cls: 'hide-m' },
+    { k: 'up', label: t('sc.col.up'), v: (r) => r.uptime30, h: (r) => `<span class="num">${upPct(r.uptime30)}</span>`, r: true },
+  ];
+  sortable(document.getElementById('sctable'), cols, ranked, { key: 'pos', asc: true });
+}
+
+// Score card on a node page.
+function scoreCard(n) {
+  if (n.score == null) return '';
+  const head = n.ranked
+    ? `<div class="scbig"><b>${nf(n.score, 1)}</b><span class="dim"> / 100</span></div><div>${t('sc.rank', { r: n.rank_score, of: graph.network.ranked })} ${moveTag(n)}</div>`
+    : `<div class="scbig"><b>${nf(n.score, 1)}</b><span class="dim"> / 100</span></div><div class="mute">${t('sc.unranked')}: ${esc(whyText(n))}</div>`;
+  return `<section class="section card"><h2>${t('rk.score')} <a href="/rankings/score" data-link>${t('top.all')} →</a></h2>
+    <div class="scrow"><div>${head}</div>
+      <dl class="kv"><dt>${t('sc.col.good')}</dt><dd>${nf(n.score_parts.good, 1)} / 60 <span class="dim small">(${esc(t('sc.goodpeers', { n: n.score_parts.good_peers }))})</span></dd>
+        <dt>${t('sc.col.pos')}</dt><dd>${nf(n.score_parts.position, 1)} / 40</dd>
+        <dt>${t('sc.col.up')}</dt><dd>× ${upPct(n.uptime30)}</dd></dl>
+      <div class="sctrail">${spark(n.score_trail)}${n.score_trail?.length > 1 ? `<div class="small dim">${t('sc.trail')}</div>` : ''}</div></div>
+    <div id="suggest"></div></section>`;
+}
+
+// Channels worth opening, for the node's own operator (logged in with that node).
+function suggestions(pk, g) {
+  const adj = new Map();
+  const link = (a, b) => { if (!adj.has(a)) adj.set(a, new Set()); adj.get(a).add(b); };
+  for (const c of g.channels) { link(c.n1, c.n2); link(c.n2, c.n1); }
+  const dist = new Map([[pk, 0]]); const q = [pk];
+  while (q.length) { const x = q.shift(); for (const y of adj.get(x) || []) if (!dist.has(y)) { dist.set(y, dist.get(x) + 1); q.push(y); } }
+  const me = idx.node.get(pk);
+  const G = me?.score_parts?.g || 0;
+  const gain = 60 * (1 - Math.exp(-(G + 1) / 8)) - 60 * (1 - Math.exp(-G / 8));
+  const mine = adj.get(pk) || new Set();
+  const cands = g.nodes.filter((n) => n.pk !== pk && n.stable && n.sockets?.length && !mine.has(n.pk))
+    .map((n) => ({ n, d: dist.get(n.pk) ?? 99 }))
+    .sort((a, b) => Math.min(b.d, 4) - Math.min(a.d, 4) || b.n.score - a.n.score).slice(0, 5);
+  const help = g.nodes.filter((n) => n.unranked_why === 'peers' && n.score_need <= 2 && n.pk !== pk && !mine.has(n.pk) && n.sockets?.length)
+    .sort((a, b) => a.score_need - b.score_need || b.score - a.score).slice(0, 5);
+  const sock = (n) => n.sockets.find((x) => !x.includes('.onion')) || n.sockets[0];
+  const row = (n, extra) => `<li><span class="dot" style="background:${hexColor(n.color)}"></span><span class="who">${nodeLink(n.pk)} <span class="small dim">· ${extra}</span></span><span class="val">${copyBtn(`${n.pk}@${sock(n)}`, t('sc.copy'))}</span></li>`;
+  return `<div class="section"><h3>${t('sc.sug')}</h3><p class="small mute">${t('sc.sug.s', { p: nf(gain * (me?.uptime30 ?? 1), 1), m: cap(g.network.score_channel_median) })}</p>
+    ${cands.length ? `<ol class="toplist">${cands.map(({ n, d }) => row(n, `${d >= 99 ? t('sc.noroute') : t('sc.hops', { n: d })} · ${t('sc.col.up').toLowerCase()} ${upPct(n.uptime30)}`)).join('')}</ol>` : '<p class="mute">–</p>'}
+    ${help.length ? `<h3>${t('sc.help')}</h3><p class="small mute">${t('sc.help.s')}</p><ol class="toplist">${help.map((n) => row(n, t('sc.need', { n: n.score_need }))).join('')}</ol>` : ''}</div>`;
+}
+
 const METRICS = {
   capacity: 'cap', channels: 'ch', central: 'bc', peers: 'peers', cheap: 'out', expensive: 'out', age: 'first',
 };
 // The fee tabs sort by the median outbound fee; only nodes that charge one are listed there.
 const FEE_TABS = { cheap: true, expensive: false };
-async function pageRankings(metric = 'capacity') {
+async function pageRankings(metric) {
   setNav('rankings'); setTitle(t('rk.title'));
   const g = await loadGraph(); await loadDir();
+  if (metric === 'score' || !metric) return pageScore();
   if (!METRICS[metric]) metric = 'capacity';
   let all = g.nodes.filter((n) => n.channels > 0);
   if (metric in FEE_TABS) all = all.filter((n) => Number.isFinite(n.fee_out?.median));
   $app.innerHTML = `<h1>${t('rk.title')}</h1><p class="mute">${t('rk.sub')}</p>
-    <div class="tabs">${Object.keys(METRICS).map((m) => `<a class="tab ${m === metric ? 'on' : ''}" href="/rankings/${m}" data-link>${t(`rk.${m}`)}</a>`).join('')}</div>
+    <div class="tabs">${rkTabs(metric)}</div>
     <input type="text" id="rkfilter" placeholder="${esc(t('rk.filter'))}" style="max-width:320px;width:100%;margin-bottom:10px">
     <div id="rktable"></div>`;
   const cols = [

@@ -11,6 +11,7 @@
 //   closed.json         closed channels seen so far and what spent their funding output
 //   openers.json        who paid for each channel opening (movers.mjs), null when it can't be told
 //   closers.json        who broadcast each force close (movers.mjs)
+//   scores.json         daily Nodex score snapshots for 90 days (score.mjs)
 //                       (internal cache: a closed channel never changes, so it is looked up once)
 //
 // Splices: the mempool backend reports a spliced channel as a closed one plus a new one. When
@@ -25,6 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { classifySpend, pendingState, SPLICE_WINDOW } from './splice.mjs';
 import { traceBack, forceCloser } from './movers.mjs';
+import { computeScores, recordDay, trail } from './score.mjs';
 
 const API = (process.env.API_BASE || 'http://mempool-api:8999/api/v1/lightning').replace(/\/+$/, '');
 const DATA_DIR = process.env.DATA_DIR || '/data';
@@ -372,6 +374,23 @@ async function run() {
   const rootOf = (c) => { let r = c; for (let p = prevOf[r.id], n = 0; p && n < 100; p = prevOf[p.id], n++) r = p; return r; };
   for (const c of channels) { const pk = openers[rootOf(c).id]?.pk; if (pk) c.opener = pk; }
 
+  // 4d. Nodex score (score.mjs), with a daily snapshot to show who moves up or down.
+  const { scores, median: scoreMedian } = computeScores(nodes, channels, readJson('uptime.json', { nodes: {} }));
+  const scoreHist = readJson('scores.json', { days: {} });
+  const { moves } = recordDay(scoreHist, scores);
+  writeAtomic('scores.json', scoreHist);
+  const rankedList = Object.entries(scores).filter(([, x]) => x.ranked).sort((a, b) => b[1].score - a[1].score);
+  const rankOf = Object.fromEntries(rankedList.map(([pk], i) => [pk, i + 1]));
+  for (const n of Object.values(nodes)) {
+    const x = scores[n.pk];
+    if (!x) continue;
+    n.score = x.score; n.uptime30 = x.uptime; n.stable = x.stable;
+    n.score_parts = { good: x.good, position: x.position, good_peers: x.good_peers, g: x.g };
+    n.ranked = x.ranked; n.unranked_why = x.why || undefined; n.score_need = x.need || undefined;
+    n.rank_score = rankOf[n.pk] || undefined; n.score_move = moves[n.pk] ?? undefined;
+    n.score_trail = trail(scoreHist, n.pk);
+  }
+
   // 5. Network stats.
   const allPpm = []; const allBase = [];
   for (const c of channels) for (const p of [c.p1, c.p2]) if (p && !p.disabled) { allPpm.push(p.ppm); allBase.push(p.base); }
@@ -392,6 +411,8 @@ async function run() {
     no_address: Object.values(nodes).filter((n) => !n.sockets.length).length,
     splices: splice_log.length,
     splices_pending: splice_pending.length,
+    ranked: rankedList.length,
+    score_channel_median: scoreMedian,
     backend: latest,
   };
 
