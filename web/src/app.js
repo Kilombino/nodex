@@ -80,6 +80,19 @@ function splicePair(n1, n2, funder) {
   if (!funder) return `${nodeLink(n1)} ⇄ ${nodeLink(n2)}`;
   return `<span title="${esc(funderTitle(funder).trim())}">${nodeLink(funder)} → ${nodeLink(funder === n1 ? n2 : n1)}</span>`;
 }
+// Who moved, from the indexer's coin tracing: opener of a channel, who forced a close.
+function openPair(n1, n2, opener) {
+  if (!opener) return `${nodeLink(n1)} ⇄ ${nodeLink(n2)}`;
+  return `<span title="${esc(t('mv.opened.title', { a: alias(opener) }))}">${nodeLink(opener)} → ${nodeLink(opener === n1 ? n2 : n1)}</span>`;
+}
+function closeTag(c) {
+  if (c.type === 'force') {
+    const who = c.closer ? t(c.closer_how === 'penalty' ? 'mv.force.cheat' : 'mv.force.by', { a: alias(c.closer) }) : t('mv.force.unknown');
+    return `<span class="ktag k-up" title="${esc(t('mv.force.title'))}">${esc(t('mv.force'))}</span> <span class="small">${esc(who)}</span>`;
+  }
+  if (c.type === 'mutual') return `<span class="ktag k-off" title="${esc(t('mv.mutual.title'))}">${esc(t('mv.mutual'))}</span>`;
+  return '';
+}
 // A splice waiting for its announcement: the old channel looks closed, the new one isn't in the graph yet.
 const txLink = (id) => `<a class="mono" href="${MEMPOOL}/tx/${esc(id)}" rel="noopener">${esc(String(id).slice(0, 8))}…</a>`;
 const pendingTx = (x) => t(x.confs ? 'sp.pending.tx' : 'sp.pending.unconf', { tx: txLink(x.spent_by), n: nf(x.confs || 0) });
@@ -198,7 +211,9 @@ function uptimeCard(u, n) {
     const v = e.days[d] ? e.days[d][0] / e.days[d][1] : null;
     strip.push(`<i style="background:${col(v)}" title="${esc(d)}: ${esc(fmt(v))}"></i>`);
   }
-  const nowUp = e.recent?.endsWith('1');
+  // "Not answering" only after three missed rounds in a row (30 min): one or two misses are
+  // mostly Tor circuits failing, not the node.
+  const nowUp = !!e.recent && e.recent.includes('1') && !/000$/.test(e.recent);
   return `<div class="uprow">
       <span class="badge ${nowUp ? 'ok' : 'off'}">${nowUp ? t('up.online') : t('up.offline')}</span>
       <span><b>${fmt(r24)}</b> <span class="dim">24 h</span></span>
@@ -658,6 +673,15 @@ async function pageNode(pk) {
   });
 }
 
+// Opened by / closed how, from graph.json (live channels carry `opener`, closed ones are in closed_log).
+function moverLine(c) {
+  const cl = (graph.closed_log || []).find((x) => x.id === String(c.id));
+  const opener = c.opener || cl?.opener;
+  const parts = [];
+  if (opener) parts.push(t('mv.opened.title', { a: nodeLink(opener) }));
+  if (cl?.type) parts.push(closeTag(cl));
+  return parts.length ? `<p class="small">${parts.join(' · ')}</p>` : '';
+}
 async function pageChannel(id) {
   setNav('');
   await Promise.all([loadGraph(), loadDir()]);
@@ -678,6 +702,7 @@ async function pageChannel(id) {
       <dt>${t('ch.updated')}</dt><dd>${dateStr(p.updated, true)} <span class="dim">(${esc(ago(p.updated))})</span></dd></dl>` : '<p class="mute">–</p>'}</div>`;
   $app.innerHTML = `<h1>${t('ch.title', { id: `<span class="mono">${esc(c.short_id)}</span>` })}</h1>
     <p>${peerCell(c.n1)} ⇄ ${peerCell(c.n2)}</p>
+    ${moverLine(c)}
     ${idx.spliceNext[c.id] ? `<p class="note">${t('sp.closed', { link: `<a class="mono" href="/channel/${esc(idx.spliceNext[c.id].id)}" data-link>${esc(idx.spliceNext[c.id].short_id)}</a>` })}</p>` : idx.splicePending[c.id] ? `<p class="note">${t('sp.pending.note', { tx: txLink(idx.splicePending[c.id].spent_by), n: nf(idx.splicePending[c.id].confs || 0) })}</p>` : c.closed ? `<p class="note">${t('act.gone')}</p>` : ''}
     <div class="grid stats">
       <div class="stat"><div class="k">${t('ch.capacity')}</div><div class="v" ${capTitle(c.capacity)}>${cap(c.capacity)}</div><div class="s">${esc(sats(c.capacity))}</div></div>
@@ -737,9 +762,10 @@ async function pageActivity() {
   const newCh = g.channels.filter((c) => !c.splices).sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 40);
   $app.innerHTML = `<h1>${t('act.title')}</h1><p class="mute">${t('act.sub')}</p>
     <p class="note">${t('node.history.note', { since: h.since ? dateStr(h.since, true) : '–' })}</p>
+    <p class="note">${t('mv.note')}</p>
     <div class="grid act4">
-      <div class="card"><h2>${t('top.newch')}</h2><ul class="feed">${newCh.map((c) => `<li><time title="${esc(dateStr(c.created, true))}">${esc(ago(c.created))}</time><span>${nodeLink(c.n1)} ⇄ ${nodeLink(c.n2)}</span><span class="small"><a class="mono" href="/channel/${esc(c.id)}" data-link>${esc(c.short_id)}</a> · <span ${capTitle(c.capacity)}>${cap(c.capacity)}</span></span></li>`).join('')}</ul></div>
-      <div class="card"><h2>${t('cl.recent')}</h2>${g.closed_log?.length ? `<ul class="feed">${g.closed_log.slice(0, 40).map((c) => `<li><time title="${esc(dateStr(c.closed_at, true))}">${esc(ago(c.closed_at))}</time><span>${nodeLink(c.n1)} ⇄ ${nodeLink(c.n2)}</span><span class="small"><a class="mono" href="/channel/${esc(c.id)}" data-link>${esc(c.short_id)}</a> · <span ${capTitle(c.capacity)}>${cap(c.capacity)}</span> · ${esc(t('cl.lived', { d: span(c.closed_at - c.created) }))}</span></li>`).join('')}</ul>` : `<p class="mute">–</p>`}</div>
+      <div class="card"><h2>${t('top.newch')}</h2><ul class="feed">${newCh.map((c) => `<li><time title="${esc(dateStr(c.created, true))}">${esc(ago(c.created))}</time><span>${openPair(c.n1, c.n2, c.opener)}</span><span class="small"><a class="mono" href="/channel/${esc(c.id)}" data-link>${esc(c.short_id)}</a> · <span ${capTitle(c.capacity)}>${cap(c.capacity)}</span></span></li>`).join('')}</ul></div>
+      <div class="card"><h2>${t('cl.recent')}</h2>${g.closed_log?.length ? `<ul class="feed">${g.closed_log.slice(0, 40).map((c) => `<li><time title="${esc(dateStr(c.closed_at, true))}">${esc(ago(c.closed_at))}</time><span>${nodeLink(c.n1)} ⇄ ${nodeLink(c.n2)} ${closeTag(c)}</span><span class="small"><a class="mono" href="/channel/${esc(c.id)}" data-link>${esc(c.short_id)}</a> · <span ${capTitle(c.capacity)}>${cap(c.capacity)}</span> · ${esc(t('cl.lived', { d: span(c.closed_at - c.created) }))}</span></li>`).join('')}</ul>` : `<p class="mute">–</p>`}</div>
       <div class="card"><h2>${t('sp.recent')}</h2>${g.splice_log?.length || g.splice_pending?.length ? `<ul class="feed">${(g.splice_pending || []).map(pendingRow).join('')}${(g.splice_log || []).slice(0, 40).map((x) => `<li><time title="${esc(dateStr(x.t, true))}">${esc(ago(x.t))}</time><span>${splicePair(x.n1, x.n2, x.funder)} <span class="ktag k-splice">${esc(t(x.delta >= 0 ? 'sp.in' : 'sp.out'))} ${esc(signedCap(x.delta))}</span></span><span class="small"><a class="mono" href="/channel/${esc(x.live)}" data-link>${esc(x.to.short_id)}</a> · ${cap(x.from.capacity)} → <span ${capTitle(x.to.capacity)}>${cap(x.to.capacity)}</span></span></li>`).join('')}</ul><p class="small dim">${t('sp.funder.note')}</p>` : `<p class="mute">–</p>`}</div>
       <div class="card"><h2>${t('top.changes')}</h2>${feedList(realFeeChanges(h.changes).slice(0, 150))}</div>
     </div>`;

@@ -6,7 +6,8 @@
 //       days: { 'YYYY-MM-DD': [up, tries] }, recent: '1101…', last, last_up,      <- "any address answered"
 //       net:   { tor|ipv4|ipv6: { ok, hs, last_try, last_ok, last_hs } },          <- per network, this round
 //       addrs: { '<socket>': { net, ok, hs, reason, via, last_try, last_ok, last_hs } } } } }
-// recent holds the last 144 probes (24 h), oldest first; days are kept for 90 days. A node whose
+// recent holds the last 144 probes (24 h), oldest first; days are kept for 90 days. A failed onion
+// is tried once more in the same round, and a lone miss between two answers is counted as up. A node whose
 // addresses could not be tested at all this round (tunnel or Tor down) gets no tick, not a "down".
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,9 +26,21 @@ try { db = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { db = { since: Ma
 
 const targets = graph.nodes.filter((n) => n.sockets?.length);
 const results = new Map();
-let i = 0;
+let i = 0, retried = 0, forgiven = 0;
 await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
-  while (i < targets.length) { const n = targets[i++]; results.set(n.pk, await probeNode(n.pk, n.sockets, OPTS)); }
+  while (i < targets.length) {
+    const n = targets[i++];
+    let res = await probeNode(n.pk, n.sockets, OPTS);
+    // An onion that did not answer gets one more try in the same round: a Tor rendezvous often
+    // fails on its own, and most "down" ticks of Tor-only nodes were that, not the node.
+    const retry = res.some((r) => r.ok === true) ? [] : res.filter((r) => r.network === 'tor' && r.ok === false).map((r) => r.address);
+    if (retry.length) {
+      const again = new Map((await probeNode(n.pk, retry, OPTS)).map((r) => [r.address, r]));
+      res = res.map((r) => (again.get(r.address)?.ok ? { ...again.get(r.address), retried: true } : r));
+      retried += retry.length;
+    }
+    results.set(n.pk, res);
+  }
 }));
 
 const now = Math.floor(Date.now() / 1000);
@@ -62,10 +75,19 @@ for (const [pk, res] of results) {
   const tested = res.some((r) => r.ok !== null || r.reason === 'blocked_private' || r.reason === 'bad_address' || r.reason === 'dns_failed');
   const isUp = res.some((r) => r.ok === true);
   if (!tested && res.some((r) => /^unavailable|tor_not_running/.test(r.reason || ''))) { skipped++; continue; }
+  // A single missed round between two answered ones (…1 0 1) counts as up: one 10-minute gap
+  // is within what the probe itself can miss, and it should not cost a node its uptime.
+  if (isUp && /10$/.test(e.recent) && e.last_day) {
+    e.recent = e.recent.slice(0, -1) + '1';
+    const pd = e.days[e.last_day];
+    if (pd && pd[0] < pd[1]) pd[0] += 1;
+    forgiven++;
+  }
   const d = (e.days[day] ||= [0, 0]);
   d[0] += isUp ? 1 : 0; d[1] += 1;
   e.recent = (e.recent + (isUp ? '1' : '0')).slice(-RECENT);
   e.last = now;
+  e.last_day = day;
   if (isUp) { e.last_up = now; up++; }
   for (const k of Object.keys(e.days)) if (k < oldest) delete e.days[k];
 }
@@ -73,7 +95,7 @@ db.egress = 'tor+airvpn';
 db.generated = now;
 fs.writeFileSync(file + '.tmp', JSON.stringify(db));
 fs.renameSync(file + '.tmp', file);
-console.log(`probed ${results.size}, up ${up}, no tick ${skipped}, clearnet unavailable (tunnel) ${unavailable}`);
+console.log(`probed ${results.size}, up ${up}, no tick ${skipped}, clearnet unavailable (tunnel) ${unavailable}, onion retries ${retried}, single misses forgiven ${forgiven}`);
 
 // Watchtowers listed on Nodex (see towers.mjs). Separate file, and a failure here never touches
 // the node uptime written above.

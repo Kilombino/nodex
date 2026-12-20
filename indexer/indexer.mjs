@@ -9,6 +9,8 @@
 //   policies.json       last known policy per channel direction (internal state)
 //   status.json         when the last run started/finished and how it went
 //   closed.json         closed channels seen so far and what spent their funding output
+//   openers.json        who paid for each channel opening (movers.mjs), null when it can't be told
+//   closers.json        who broadcast each force close (movers.mjs)
 //                       (internal cache: a closed channel never changes, so it is looked up once)
 //
 // Splices: the mempool backend reports a spliced channel as a closed one plus a new one. When
@@ -22,6 +24,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { classifySpend, pendingState, SPLICE_WINDOW } from './splice.mjs';
+import { traceBack, forceCloser } from './movers.mjs';
 
 const API = (process.env.API_BASE || 'http://mempool-api:8999/api/v1/lightning').replace(/\/+$/, '');
 const DATA_DIR = process.env.DATA_DIR || '/data';
@@ -333,6 +336,42 @@ async function run() {
   splice_log.sort((a, b) => (b.t || 0) - (a.t || 0));
   for (const c of channels) if (c.splices) for (const pk of [c.n1, c.n2]) if (nodes[pk]) nodes[pk].splices = (nodes[pk].splices || 0) + c.splices.length;
 
+  // 4c. Who opened each channel and who forced each force close (movers.mjs). Results are
+  // cached; a channel the walk could not tell is tried again once a day, a force close whose
+  // outputs are still locked every 6 hours for 60 days.
+  const openers = readJson('openers.json', {});
+  const closers = readJson('closers.json', {});
+  const txNodes = new Map();
+  const addTx = (txid, c) => { if (!txid) return; if (!txNodes.has(txid)) txNodes.set(txid, []); txNodes.get(txid).push([c.n1, c.n2]); };
+  for (const c of [...Object.values(closedCache), ...channels]) { addTx(c.txid, c); addTx(c.spent_by, c); }
+  const openerByTx = new Map();
+  const nowS = Math.floor(Date.now() / 1000);
+  const roots = [...Object.values(closedCache), ...channels].filter((c) => !prevOf[c.id]).sort((a, b) => (a.created || 0) - (b.created || 0));
+  for (const c of roots) if (openers[c.id]?.pk) openerByTx.set(c.txid, openers[c.id].pk);
+  for (const c of roots) {
+    const o = openers[c.id];
+    if (o?.pk || (o && nowS - o.at < 86400)) continue;
+    try {
+      const pk = await traceBack(await getTx(c.txid), [c.n1, c.n2], txNodes, getTx, { openerOf: (t) => openerByTx.get(t) });
+      openers[c.id] = { pk: pk || null, at: nowS };
+      if (pk) openerByTx.set(c.txid, pk);
+    } catch (e) { log('warn opener', c.id, e.message); }
+  }
+  writeAtomic('openers.json', openers);
+  const outspends = async (t) => (await get(`/tx/${t}/outspends`, 3, TX_API)).json;
+  for (const c of Object.values(closedCache)) {
+    if (c.spend?.why !== 'commitment' || !c.spent_by) continue;
+    const k = closers[c.id];
+    if (k?.pk || (k && (nowS - k.at < 6 * 3600 || nowS - (c.closed_at || nowS) > 60 * 86400))) continue;
+    try {
+      const r = await forceCloser(await getTx(c.spent_by), [c.n1, c.n2], txNodes, getTx, outspends);
+      closers[c.id] = { ...r, at: nowS };
+    } catch (e) { log('warn closer', c.id, e.message); }
+  }
+  writeAtomic('closers.json', closers);
+  const rootOf = (c) => { let r = c; for (let p = prevOf[r.id], n = 0; p && n < 100; p = prevOf[p.id], n++) r = p; return r; };
+  for (const c of channels) { const pk = openers[rootOf(c).id]?.pk; if (pk) c.opener = pk; }
+
   // 5. Network stats.
   const allPpm = []; const allBase = [];
   for (const c of channels) for (const p of [c.p1, c.p2]) if (p && !p.disabled) { allPpm.push(p.ppm); allBase.push(p.base); }
@@ -403,7 +442,12 @@ async function run() {
   // Channels that really closed (a splice is not a close), newest first.
   const closed_log = Object.values(closedCache).filter((c) => !splice_next[c.id] && !pendingIds.has(c.id) && c.closed_at)
     .sort((a, b) => b.closed_at - a.closed_at).slice(0, 100)
-    .map((c) => ({ id: c.id, short_id: c.short_id, capacity: c.capacity, n1: c.n1, n2: c.n2, created: c.created, closed_at: c.closed_at }));
+    .map((c) => ({
+      id: c.id, short_id: c.short_id, capacity: c.capacity, n1: c.n1, n2: c.n2, created: c.created, closed_at: c.closed_at,
+      type: c.spend?.why === 'commitment' ? 'force' : c.spend ? 'mutual' : undefined,
+      closer: closers[c.id]?.pk || undefined, closer_how: closers[c.id]?.pk ? closers[c.id].how : undefined,
+      opener: openers[rootOf(c).id]?.pk || undefined,
+    }));
   writeAtomic('graph.json', { generated: now, network, nodes: Object.values(nodes), channels, splice_next, splice_log, splice_pending, closed_log });
   writeAtomic('status.json', { running: false, started, finished: new Date().toISOString(), ok: true, history_since: tracking, nodes: network.nodes, channels: network.channels, changes: changes.length });
   log(`ok: ${network.nodes} nodes, ${network.channels} channels, ${splice_log.length} splices (${splice_pending.length} pending), ${changes.length} policy changes`);
